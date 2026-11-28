@@ -1,27 +1,26 @@
-# P17-F3-I6-I2 — explicit SYSTEM owner admission
+# P17-F3-I6-I3 — existing private directory validation
 
 ## FILES_CHANGED
 
-- `contextor/core/windows_private_directory.py`: dodano `allow_system_owner: bool = False` do validatora i `create_private_directory()`; opt-in dopuszcza tylko owner SID SYSTEM, bez zmiany zbioru trusted, analizy ACE, maski harmless ani SDDL dziecka.
-- `tests/test_windows_private_directory_owner_policy.py`: dodano 17 testów polityki ownera, praw modyfikacji i przekazania opt-in.
-- `walkthrough.md`: ten raport; nie jest liczony jako source/test/docs changed file.
+- `contextor/core/windows_private_directory.py`: dodano `stat`, wspólny `_private_directory_sddl()`, odczytowy `validate_private_directory()`; `create_private_directory()` używa helpera bez zmiany wynikowego SDDL.
+- `tests/test_windows_private_directory_validation.py`: dokładnie testy z dostarczonej specyfikacji.
+- `walkthrough.md`: raport. Nie zmieniono innych source/test/docs/config.
 
 ## TESTS
 
-- `.\.venv\Scripts\python.exe -m pytest -x -q tests/test_windows_private_directory_owner_policy.py`: **17 passed in 1.79s**.
-- `.\.venv\Scripts\python.exe -m pytest -x -q tests/test_windows_private_directory.py tests/test_private_registry_provisioning.py tests/test_windows_private_directory_owner_policy.py`: **34 passed in 2.40s**; 17 istniejących testów regresyjnych i 17 nowych.
-- Nowe przypadki odrzucają Administrators i Everyone jako ownera przy obu wartościach flagi, SYSTEM bez opt-in, oraz sześć praw modyfikacji dla niezaufanego SID nawet z opt-in. Deskryptory pochodzą z Windows security API, lecz testy podmieniają wyłącznie odczyt deskryptora; nie są dowodem rzeczywistej odmowy systemowej dla innego tokenu.
-- **RUNTIME_VERIFIED:** Profil pobrany przez `OpenProcessToken` + `GetUserProfileDirectoryW`: wywołanie `_assert_trusted_parent_acl(profile)` zwróciło `PrivateDirectoryError: Parent owner is not the current user`; wywołanie z `allow_system_owner=True` zakończyło się sukcesem. Nie utworzono katalogu ani nie zmieniono ACL profilu.
+- Wskazany test: `.\.venv\Scripts\python.exe -m pytest -x -q tests/test_windows_private_directory_validation.py` → **20 passed, 1 failed**.
+- Dokładny punkt: `test_accepts_actually_created_private_directory`, linia 401: `private._assert_trusted_parent_acl(tmp_path)` zgłosiło `PrivateDirectoryError: Parent grants mutation rights to an untrusted principal` z `contextor/core/windows_private_directory.py:234`.
+- To nastąpiło **przed** `create_private_directory()` i `validate_private_directory()`; test nie sprawdził rzeczywistego deskryptora utworzonego dziecka. Przyczyny konkretnego ACE `tmp_path` nie ustalono; nie klasyfikuję tego jako defektu validatora, race ani flaky. Pozostałe 20 przypadków testujących deskryptory i odmowę przeszło.
+- Drugi zestaw regresyjny nie został uruchomiony, ponieważ specyfikacja uzależnia go od pozytywnego pierwszego wyniku i zabrania samodzielnej poprawki po błędzie. Kontroli MCP również nie wykonano, ponieważ została zapisana jako etap po pozytywnych testach.
+- Dowód zgodności rzeczywistego deskryptora z polityką tworzenia i niezmienności jego ACL: **UNKNOWN** — test integracyjny zatrzymał się na rodzicu. Nie wolno deklarować PASS na podstawie pozostałych testów z podmienionym odczytem deskryptora.
 
-## Kontrakt i kontrola Contextor
+## BLOCKER
 
-- Domyślny parametr pozostaje `False`; `private_registry_provisioning.py` nadal wywołuje validator i creator bez opt-in. Żaden dotychczasowy produkcyjny caller nie zmienił zachowania.
-- Contextor MCP `get_symbol_implementation`: obie zmienione sygnatury i pełne implementacje rozwiązane z aktualnego source, `workspace_sync=verified`, `canonical_state=fresh`, rewizja 1620, `syntax_errors=0`. `get_module_context` potwierdził bezpośredni produkcyjny inbound dependency z `private_registry_provisioning`. Literalny odczyt callerów potwierdził brak przekazania nowej flagi.
-- MCP model i testy nie dowodzą odporności na podmianę ścieżki między walidacją a utworzeniem. Nie testowano odrębnego tokenu zwykłego konta ani POSIX runtime; ten etap dotyczy wyłącznie Windows owner policy.
+Dostarczony test zakłada, że `tmp_path` przechodzi obecny kontrakt `_assert_trusted_parent_acl()`. Na tej maszynie założenie jest fałszywe: walidacja rodzica kończy się `PrivateDirectoryError` przed utworzeniem dziecka. Zgodnie z zakazem nie zmieniono fixture, ACL, asercji ani implementacji. Wymagana jest poprawiona instrukcja testowa lub dodatkowy dowód pozwalający rozstrzygnąć fixture; agent nie projektuje poprawki.
 
 ## VERDICT
 
-**PASS** — jawne rozszerzenie kontraktu zaufanego rodzica działa dla SYSTEM i zachowuje domyślną odmowę oraz kontrolę mutation rights. PASS nie obejmuje adopcji istniejącego katalogu, providera profilu ani migracji.
+**BLOCKED** — brak wymaganego rzeczywistego testu zgodności deskryptora. Scope produkcyjny/testowy pozostaje w roboczym drzewie do oceny; nie ma certyfikacji.
 
 ## FULL_DIFFS
 
@@ -29,139 +28,198 @@
 
 ```diff
 diff --git a/contextor/core/windows_private_directory.py b/contextor/core/windows_private_directory.py
-index 3c74050..d4df2e8 100644
+index d4df2e8..faa6009 100644
 --- a/contextor/core/windows_private_directory.py
 +++ b/contextor/core/windows_private_directory.py
-@@ -119,9 +119,17 @@ def _current_token_user_sid() -> str:
-         kernel.CloseHandle(token)
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import ctypes
+ import os
++import stat
+ from ctypes import wintypes
+ from pathlib import Path
+ 
+@@ -236,6 +237,17 @@ def _assert_trusted_parent_acl(
+             )
  
  
--def _assert_trusted_parent_acl(parent: Path) -> None:
-+def _assert_trusted_parent_acl(
-+    parent: Path,
-+    *,
-+    allow_system_owner: bool = False,
-+) -> None:
-     """Reject parent DACLs allowing unauthorized mutation.
- 
-+    The parent must be owned by the current user.
-+    SYSTEM ownership is accepted only when explicitly
-+    enabled by the caller.
-+
-     This validates the parent object only. It does not
-     establish protection of its complete ancestor chain
-     or provide atomic protection against path replacement.
-@@ -154,28 +162,40 @@ def _assert_trusted_parent_acl(parent: Path) -> None:
-         _current_token_user_sid()
-     )
- 
--    trusted = {
--        security.ConvertSidToStringSid(current_user),
--        security.ConvertSidToStringSid(
--            security.CreateWellKnownSid(
--                security.WinLocalSystemSid
--            )
--        ),
--        security.ConvertSidToStringSid(
--            security.CreateWellKnownSid(
--                security.WinBuiltinAdministratorsSid
--            )
--        ),
--    }
--
-     current_sid = security.ConvertSidToStringSid(
-         current_user
-     )
- 
--    if security.ConvertSidToStringSid(owner) != current_sid:
--        raise PrivateDirectoryError(
--            "Parent owner is not the current user"
-+    system_sid = security.ConvertSidToStringSid(
-+        security.CreateWellKnownSid(
-+            security.WinLocalSystemSid
-+        )
++def _private_directory_sddl(user_sid: str) -> str:
++    """Return the canonical private-directory security policy."""
++    return (
++        f"O:{user_sid}"
++        "D:P"
++        f"(A;OICI;FA;;;{user_sid})"
++        "(A;OICI;FA;;;SY)"
++        "(A;OICI;FA;;;BA)"
 +    )
 +
-+    administrators_sid = security.ConvertSidToStringSid(
-+        security.CreateWellKnownSid(
-+            security.WinBuiltinAdministratorsSid
-         )
-+    )
 +
-+    trusted = {
-+        current_sid,
-+        system_sid,
-+        administrators_sid,
-+    }
-+
-+    owner_sid = security.ConvertSidToStringSid(owner)
-+
-+    if owner_sid != current_sid:
-+        if not allow_system_owner:
-+            raise PrivateDirectoryError(
-+                "Parent owner is not the current user"
-+            )
-+
-+        if owner_sid != system_sid:
-+            raise PrivateDirectoryError(
-+                "Parent owner is neither the current user nor SYSTEM"
-+            )
- 
-     # Only read, traverse and execute permissions
-     # are acceptable for untrusted principals.
-@@ -219,6 +239,8 @@ def _assert_trusted_parent_acl(parent: Path) -> None:
  def create_private_directory(
      parent: str | Path,
      name: str,
-+    *,
-+    allow_system_owner: bool = False,
- ) -> Path:
-     """
-     Create a new directory with a protected Windows DACL.
-@@ -227,6 +249,10 @@ def create_private_directory(
-     and its ancestors are trusted and cannot be replaced
-     by an unauthorized principal.
+@@ -328,13 +340,7 @@ def create_private_directory(
+     # SY and BA are Windows-defined well-known SDDL aliases.
+     # D:P prevents inheritance of the parent's DACL.
+     # OI/CI propagates the chosen ACL to ordinary children.
+-    sddl = (
+-        f"O:{user_sid}"
+-        "D:P"
+-        f"(A;OICI;FA;;;{user_sid})"
+-        "(A;OICI;FA;;;SY)"
+-        "(A;OICI;FA;;;BA)"
+-    )
++    sddl = _private_directory_sddl(user_sid)
  
-+    SYSTEM ownership of the parent is accepted only
-+    when explicitly enabled by the caller. All other
-+    parent security requirements remain unchanged.
+     descriptor = ctypes.c_void_p()
+ 
+@@ -363,3 +369,126 @@ def create_private_directory(
+ 
+     finally:
+         kernel.LocalFree(descriptor)
 +
-     Existing directories are never adopted or modified.
-     This function does not authorize registry migration.
-     """
-@@ -262,7 +288,10 @@ def create_private_directory(
-         )
- 
-     try:
--        _assert_trusted_parent_acl(parent_path)
-+        _assert_trusted_parent_acl(
-+            parent_path,
-+            allow_system_owner=allow_system_owner,
++
++def validate_private_directory(
++    path: str | Path,
++) -> Path:
++    """Validate an existing directory against the creation policy.
++
++    This operation is read-only. It never repairs or changes ACLs.
++
++    The caller remains responsible for ancestor trust and
++    protection against concurrent path replacement.
++    """
++    if os.name != "nt":
++        raise PrivateDirectoryError(
++            "Private Windows directory requires Windows"
 +        )
-     except PrivateDirectoryError:
-         raise
-     except Exception as exc:
++
++    import win32security
++
++    security = win32security
++    directory = Path(path)
++
++    if not directory.is_absolute():
++        raise ValueError(
++            "Private directory must be absolute"
++        )
++
++    try:
++        metadata = directory.lstat()
++
++        if (
++            not stat.S_ISDIR(metadata.st_mode)
++            or metadata.st_file_attributes
++            & stat.FILE_ATTRIBUTE_REPARSE_POINT
++        ):
++            raise PrivateDirectoryError(
++                "Private directory is not a plain directory"
++            )
++
++        descriptor = security.GetFileSecurity(
++            str(directory),
++            security.OWNER_SECURITY_INFORMATION
++            | security.DACL_SECURITY_INFORMATION,
++        )
++
++        user_sid = _current_token_user_sid()
++
++        owner = descriptor.GetSecurityDescriptorOwner()
++        control, _ = descriptor.GetSecurityDescriptorControl()
++        dacl = descriptor.GetSecurityDescriptorDacl()
++
++        if (
++            owner is None
++            or security.ConvertSidToStringSid(owner)
++            != user_sid
++        ):
++            raise PrivateDirectoryError(
++                "Private directory owner is not the current user"
++            )
++
++        if (
++            not control & security.SE_DACL_PRESENT
++            or dacl is None
++        ):
++            raise PrivateDirectoryError(
++                "Private directory has an incomplete or NULL DACL"
++            )
++
++        if not control & security.SE_DACL_PROTECTED:
++            raise PrivateDirectoryError(
++                "Private directory DACL is not protected"
++            )
++
++        expected_descriptor = (
++            security.ConvertStringSecurityDescriptorToSecurityDescriptor(
++                _private_directory_sddl(user_sid),
++                security.SDDL_REVISION_1,
++            )
++        )
++
++        expected_dacl = (
++            expected_descriptor.GetSecurityDescriptorDacl()
++        )
++
++        def ace_signature(acl, index):
++            ace = acl.GetAce(index)
++            ace_type, ace_flags = ace[0]
++
++            if ace_type != security.ACCESS_ALLOWED_ACE_TYPE:
++                raise PrivateDirectoryError(
++                    "Private directory contains an unsupported ACE type"
++                )
++
++            return (
++                ace_type,
++                ace_flags,
++                ace[1],
++                security.ConvertSidToStringSid(ace[2]),
++            )
++
++        actual_aces = sorted(
++            ace_signature(dacl, index)
++            for index in range(dacl.GetAceCount())
++        )
++
++        expected_aces = sorted(
++            ace_signature(expected_dacl, index)
++            for index in range(expected_dacl.GetAceCount())
++        )
++
++        if actual_aces != expected_aces:
++            raise PrivateDirectoryError(
++                "Private directory DACL differs from creation policy"
++            )
++
++    except PrivateDirectoryError:
++        raise
++    except Exception as exc:
++        raise PrivateDirectoryError(
++            "Cannot verify private directory security"
++        ) from exc
++
++    return directory
 ```
 
-### tests/test_windows_private_directory_owner_policy.py
+### tests/test_windows_private_directory_validation.py
 
 ```diff
-diff --git a/tests/test_windows_private_directory_owner_policy.py b/tests/test_windows_private_directory_owner_policy.py
+diff --git a/tests/test_windows_private_directory_validation.py b/tests/test_windows_private_directory_validation.py
 new file mode 100644
-index 0000000..19d0160
+index 0000000..2638a70
 --- /dev/null
-+++ b/tests/test_windows_private_directory_owner_policy.py
-@@ -0,0 +1,250 @@
++++ b/tests/test_windows_private_directory_validation.py
+@@ -0,0 +1,427 @@
 +import os
 +
 +import pytest
 +
-+from contextor.core import windows_private_directory
++from contextor.core import windows_private_directory as private
 +
 +
 +pytestmark = pytest.mark.skipif(
 +    os.name != "nt",
-+    reason="Windows security descriptor contract",
++    reason="Windows private directory security contract",
 +)
 +
 +
@@ -172,234 +230,411 @@ index 0000000..19d0160
 +
 +@pytest.fixture
 +def principals(security):
-+    current = (
-+        windows_private_directory._current_token_user_sid()
-+    )
-+
-+    system = security.ConvertSidToStringSid(
-+        security.CreateWellKnownSid(
-+            security.WinLocalSystemSid
-+        )
-+    )
-+
-+    administrators = security.ConvertSidToStringSid(
-+        security.CreateWellKnownSid(
-+            security.WinBuiltinAdministratorsSid
-+        )
-+    )
-+
-+    everyone = security.ConvertSidToStringSid(
-+        security.CreateWellKnownSid(
-+            security.WinWorldSid
-+        )
-+    )
-+
-+    assert current != system
-+    assert current != administrators
-+    assert current != everyone
-+
 +    return {
-+        "current": current,
-+        "system": system,
-+        "administrators": administrators,
-+        "everyone": everyone,
++        "current": private._current_token_user_sid(),
++        "system": security.ConvertSidToStringSid(
++            security.CreateWellKnownSid(
++                security.WinLocalSystemSid
++            )
++        ),
++        "administrators": security.ConvertSidToStringSid(
++            security.CreateWellKnownSid(
++                security.WinBuiltinAdministratorsSid
++            )
++        ),
++        "everyone": security.ConvertSidToStringSid(
++            security.CreateWellKnownSid(
++                security.WinWorldSid
++            )
++        ),
 +    }
 +
 +
++def _descriptor(security, sddl):
++    return (
++        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
++            sddl,
++            security.SDDL_REVISION_1,
++        )
++    )
++
++
++def _install_descriptor(
++    monkeypatch,
++    security,
++    descriptor,
++):
++    monkeypatch.setattr(
++        security,
++        "GetFileSecurity",
++        lambda path, information: descriptor,
++    )
++
++
++def _canonical_aces(principals):
++    return [
++        f"(A;OICI;FA;;;{principals['current']})",
++        "(A;OICI;FA;;;SY)",
++        "(A;OICI;FA;;;BA)",
++    ]
++
++
++def _sddl(owner, aces, *, protected=True):
++    return (
++        f"O:{owner}"
++        + ("D:P" if protected else "D:")
++        + "".join(aces)
++    )
++
++
++def test_accepts_canonical_descriptor(
++    tmp_path,
++    monkeypatch,
++    security,
++    principals,
++):
++    descriptor = _descriptor(
++        security,
++        _sddl(
++            principals["current"],
++            _canonical_aces(principals),
++        ),
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    assert private.validate_private_directory(
++        tmp_path
++    ) == tmp_path
++
++
++def test_accepts_reordered_allow_aces(
++    tmp_path,
++    monkeypatch,
++    security,
++    principals,
++):
++    descriptor = _descriptor(
++        security,
++        _sddl(
++            principals["current"],
++            list(reversed(_canonical_aces(principals))),
++        ),
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    assert private.validate_private_directory(
++        tmp_path
++    ) == tmp_path
++
++
 +@pytest.mark.parametrize(
-+    ("owner", "allow_system_owner", "accepted"),
-+    [
-+        ("current", False, True),
-+        ("current", True, True),
-+        ("system", False, False),
-+        ("system", True, True),
-+        ("administrators", False, False),
-+        ("administrators", True, False),
-+        ("everyone", False, False),
-+        ("everyone", True, False),
-+    ],
++    "owner",
++    ["system", "administrators", "everyone"],
 +)
-+def test_parent_owner_policy(
++def test_rejects_other_owner(
 +    tmp_path,
 +    monkeypatch,
 +    security,
 +    principals,
 +    owner,
-+    allow_system_owner,
-+    accepted,
 +):
-+    sddl = (
-+        f"O:{principals[owner]}"
-+        "D:P"
-+        f"(A;;FA;;;{principals['current']})"
-+        f"(A;;FA;;;{principals['system']})"
-+        f"(A;;FA;;;{principals['administrators']})"
-+    )
-+
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            sddl,
-+            security.SDDL_REVISION_1,
++    if principals[owner] == principals["current"]:
++        pytest.skip(
++            "Alternative owner equals current token SID"
 +        )
-+    )
 +
-+    def read_descriptor(path, information):
-+        assert path == str(tmp_path)
-+        assert information == (
-+            security.OWNER_SECURITY_INFORMATION
-+            | security.DACL_SECURITY_INFORMATION
-+        )
-+        return descriptor
-+
-+    monkeypatch.setattr(
++    descriptor = _descriptor(
 +        security,
-+        "GetFileSecurity",
-+        read_descriptor,
++        _sddl(
++            principals[owner],
++            _canonical_aces(principals),
++        ),
 +    )
 +
-+    if accepted:
-+        windows_private_directory._assert_trusted_parent_acl(
-+            tmp_path,
-+            allow_system_owner=allow_system_owner,
-+        )
-+    else:
-+        with pytest.raises(
-+            windows_private_directory.PrivateDirectoryError,
-+            match="Parent owner",
-+        ):
-+            windows_private_directory._assert_trusted_parent_acl(
-+                tmp_path,
-+                allow_system_owner=allow_system_owner,
-+            )
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="owner",
++    ):
++        private.validate_private_directory(tmp_path)
 +
 +
-+def test_system_owner_remains_rejected_by_default(
++def test_rejects_unprotected_dacl(
 +    tmp_path,
 +    monkeypatch,
 +    security,
 +    principals,
 +):
-+    sddl = (
-+        f"O:{principals['system']}"
-+        "D:P"
-+        f"(A;;FA;;;{principals['current']})"
-+        f"(A;;FA;;;{principals['system']})"
-+    )
-+
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            sddl,
-+            security.SDDL_REVISION_1,
-+        )
-+    )
-+
-+    monkeypatch.setattr(
++    descriptor = _descriptor(
 +        security,
-+        "GetFileSecurity",
-+        lambda path, information: descriptor,
++        _sddl(
++            principals["current"],
++            _canonical_aces(principals),
++            protected=False,
++        ),
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
 +    )
 +
 +    with pytest.raises(
-+        windows_private_directory.PrivateDirectoryError,
-+        match="Parent owner is not the current user",
++        private.PrivateDirectoryError,
++        match="not protected",
 +    ):
-+        windows_private_directory._assert_trusted_parent_acl(
-+            tmp_path
-+        )
++        private.validate_private_directory(tmp_path)
 +
 +
 +@pytest.mark.parametrize(
-+    "mutation_right",
++    "variant",
 +    [
-+        "0x00000002",  # FILE_ADD_FILE
-+        "0x00000004",  # FILE_ADD_SUBDIRECTORY
-+        "0x00000040",  # FILE_DELETE_CHILD
-+        "0x00010000",  # DELETE
-+        "0x00040000",  # WRITE_DAC
-+        "0x00080000",  # WRITE_OWNER
++        "missing",
++        "duplicate",
++        "extra_read",
++        "extra_write",
++        "changed_mask",
++        "changed_inheritance",
 +    ],
 +)
-+def test_system_owner_does_not_bypass_mutation_policy(
++def test_rejects_noncanonical_acl(
 +    tmp_path,
 +    monkeypatch,
 +    security,
 +    principals,
-+    mutation_right,
++    variant,
 +):
-+    sddl = (
-+        f"O:{principals['system']}"
-+        "D:P"
-+        f"(A;;FA;;;{principals['current']})"
-+        f"(A;;FA;;;{principals['system']})"
-+        f"(A;;{mutation_right};;;{principals['everyone']})"
++    aces = _canonical_aces(principals)
++
++    if variant == "missing":
++        aces.pop()
++    elif variant == "duplicate":
++        aces.append(aces[0])
++    elif variant == "extra_read":
++        aces.append(
++            f"(A;;FR;;;{principals['everyone']})"
++        )
++    elif variant == "extra_write":
++        aces.append(
++            f"(A;;FA;;;{principals['everyone']})"
++        )
++    elif variant == "changed_mask":
++        aces[0] = (
++            f"(A;OICI;FR;;;{principals['current']})"
++        )
++    elif variant == "changed_inheritance":
++        aces[0] = (
++            f"(A;;FA;;;{principals['current']})"
++        )
++
++    descriptor = _descriptor(
++        security,
++        _sddl(principals["current"], aces),
 +    )
 +
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            sddl,
-+            security.SDDL_REVISION_1,
-+        )
++    _install_descriptor(
++        monkeypatch, security, descriptor
 +    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="differs from creation policy",
++    ):
++        private.validate_private_directory(tmp_path)
++
++
++def test_rejects_deny_ace(
++    tmp_path,
++    monkeypatch,
++    security,
++    principals,
++):
++    aces = [
++        f"(D;;FW;;;{principals['everyone']})",
++        *_canonical_aces(principals),
++    ]
++
++    descriptor = _descriptor(
++        security,
++        _sddl(principals["current"], aces),
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="unsupported ACE type",
++    ):
++        private.validate_private_directory(tmp_path)
++
++
++def test_rejects_null_dacl(
++    tmp_path,
++    monkeypatch,
++    security,
++    principals,
++):
++    descriptor = _descriptor(
++        security,
++        f"O:{principals['current']}D:NO_ACCESS_CONTROL",
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="NULL DACL",
++    ):
++        private.validate_private_directory(tmp_path)
++
++
++def test_rejects_missing_dacl(
++    tmp_path,
++    monkeypatch,
++    security,
++    principals,
++):
++    descriptor = _descriptor(
++        security,
++        f"O:{principals['current']}",
++    )
++
++    _install_descriptor(
++        monkeypatch, security, descriptor
++    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="incomplete or NULL DACL",
++    ):
++        private.validate_private_directory(tmp_path)
++
++
++def test_rejects_relative_path():
++    with pytest.raises(
++        ValueError,
++        match="absolute",
++    ):
++        private.validate_private_directory(
++            "relative-directory"
++        )
++
++
++def test_rejects_missing_directory(tmp_path):
++    path = tmp_path / "missing"
++
++    with pytest.raises(private.PrivateDirectoryError):
++        private.validate_private_directory(path)
++
++    assert not path.exists()
++
++
++def test_rejects_regular_file(tmp_path):
++    path = tmp_path / "file"
++    path.write_bytes(b"unchanged")
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="not a plain directory",
++    ):
++        private.validate_private_directory(path)
++
++    assert path.read_bytes() == b"unchanged"
++
++
++def test_rejects_directory_reparse_point(
++    tmp_path,
++    monkeypatch,
++):
++    import stat
++    from pathlib import Path
++    from types import SimpleNamespace
++
++    monkeypatch.setattr(
++        Path,
++        "lstat",
++        lambda self: SimpleNamespace(
++            st_mode=stat.S_IFDIR,
++            st_file_attributes=(
++                stat.FILE_ATTRIBUTE_REPARSE_POINT
++            ),
++        ),
++    )
++
++    with pytest.raises(
++        private.PrivateDirectoryError,
++        match="not a plain directory",
++    ):
++        private.validate_private_directory(tmp_path)
++
++
++def test_descriptor_read_failure_is_fail_closed(
++    tmp_path,
++    monkeypatch,
++    security,
++):
++    def fail_read(*args):
++        raise OSError("descriptor unavailable")
 +
 +    monkeypatch.setattr(
 +        security,
 +        "GetFileSecurity",
-+        lambda path, information: descriptor,
++        fail_read,
 +    )
 +
 +    with pytest.raises(
-+        windows_private_directory.PrivateDirectoryError,
-+        match="mutation rights",
-+    ):
-+        windows_private_directory._assert_trusted_parent_acl(
-+            tmp_path,
-+            allow_system_owner=True,
-+        )
-+
-+
-+@pytest.mark.parametrize(
-+    "allow_system_owner",
-+    [False, True],
-+)
-+def test_create_private_directory_forwards_owner_policy(
-+    tmp_path,
-+    monkeypatch,
-+    allow_system_owner,
-+):
-+    class ValidationReached(Exception):
-+        pass
-+
-+    calls = []
-+
-+    def validate(parent, *, allow_system_owner=False):
-+        calls.append(
-+            (parent, allow_system_owner)
-+        )
-+        raise ValidationReached()
-+
-+    monkeypatch.setattr(
-+        windows_private_directory,
-+        "_assert_trusted_parent_acl",
-+        validate,
-+    )
-+
-+    with pytest.raises(
-+        windows_private_directory.PrivateDirectoryError
++        private.PrivateDirectoryError,
++        match="Cannot verify private directory security",
 +    ) as exc_info:
-+        windows_private_directory.create_private_directory(
-+            tmp_path,
-+            "private-child",
-+            allow_system_owner=allow_system_owner,
-+        )
++        private.validate_private_directory(tmp_path)
 +
 +    assert isinstance(
 +        exc_info.value.__cause__,
-+        ValidationReached,
++        OSError,
 +    )
 +
-+    assert calls == [
-+        (tmp_path, allow_system_owner)
-+    ]
 +
-+    assert not (tmp_path / "private-child").exists()
++def test_accepts_actually_created_private_directory(
++    tmp_path,
++    security,
++):
++    private._assert_trusted_parent_acl(tmp_path)
++
++    child = private.create_private_directory(
++        tmp_path,
++        "private-child",
++    )
++
++    information = (
++        security.OWNER_SECURITY_INFORMATION
++        | security.DACL_SECURITY_INFORMATION
++    )
++
++    before = (
++        security.GetFileSecurity(str(child), information)
++        .GetSecurityDescriptorBinaryForm()
++    )
++
++    assert private.validate_private_directory(
++        child
++    ) == child
++
++    after = (
++        security.GetFileSecurity(str(child), information)
++        .GetSecurityDescriptorBinaryForm()
++    )
++
++    assert after == before
 ```

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import stat
 from ctypes import wintypes
 from pathlib import Path
 
@@ -236,6 +237,17 @@ def _assert_trusted_parent_acl(
             )
 
 
+def _private_directory_sddl(user_sid: str) -> str:
+    """Return the canonical private-directory security policy."""
+    return (
+        f"O:{user_sid}"
+        "D:P"
+        f"(A;OICI;FA;;;{user_sid})"
+        "(A;OICI;FA;;;SY)"
+        "(A;OICI;FA;;;BA)"
+    )
+
+
 def create_private_directory(
     parent: str | Path,
     name: str,
@@ -328,13 +340,7 @@ def create_private_directory(
     # SY and BA are Windows-defined well-known SDDL aliases.
     # D:P prevents inheritance of the parent's DACL.
     # OI/CI propagates the chosen ACL to ordinary children.
-    sddl = (
-        f"O:{user_sid}"
-        "D:P"
-        f"(A;OICI;FA;;;{user_sid})"
-        "(A;OICI;FA;;;SY)"
-        "(A;OICI;FA;;;BA)"
-    )
+    sddl = _private_directory_sddl(user_sid)
 
     descriptor = ctypes.c_void_p()
 
@@ -363,3 +369,126 @@ def create_private_directory(
 
     finally:
         kernel.LocalFree(descriptor)
+
+
+def validate_private_directory(
+    path: str | Path,
+) -> Path:
+    """Validate an existing directory against the creation policy.
+
+    This operation is read-only. It never repairs or changes ACLs.
+
+    The caller remains responsible for ancestor trust and
+    protection against concurrent path replacement.
+    """
+    if os.name != "nt":
+        raise PrivateDirectoryError(
+            "Private Windows directory requires Windows"
+        )
+
+    import win32security
+
+    security = win32security
+    directory = Path(path)
+
+    if not directory.is_absolute():
+        raise ValueError(
+            "Private directory must be absolute"
+        )
+
+    try:
+        metadata = directory.lstat()
+
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_file_attributes
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise PrivateDirectoryError(
+                "Private directory is not a plain directory"
+            )
+
+        descriptor = security.GetFileSecurity(
+            str(directory),
+            security.OWNER_SECURITY_INFORMATION
+            | security.DACL_SECURITY_INFORMATION,
+        )
+
+        user_sid = _current_token_user_sid()
+
+        owner = descriptor.GetSecurityDescriptorOwner()
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        dacl = descriptor.GetSecurityDescriptorDacl()
+
+        if (
+            owner is None
+            or security.ConvertSidToStringSid(owner)
+            != user_sid
+        ):
+            raise PrivateDirectoryError(
+                "Private directory owner is not the current user"
+            )
+
+        if (
+            not control & security.SE_DACL_PRESENT
+            or dacl is None
+        ):
+            raise PrivateDirectoryError(
+                "Private directory has an incomplete or NULL DACL"
+            )
+
+        if not control & security.SE_DACL_PROTECTED:
+            raise PrivateDirectoryError(
+                "Private directory DACL is not protected"
+            )
+
+        expected_descriptor = (
+            security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                _private_directory_sddl(user_sid),
+                security.SDDL_REVISION_1,
+            )
+        )
+
+        expected_dacl = (
+            expected_descriptor.GetSecurityDescriptorDacl()
+        )
+
+        def ace_signature(acl, index):
+            ace = acl.GetAce(index)
+            ace_type, ace_flags = ace[0]
+
+            if ace_type != security.ACCESS_ALLOWED_ACE_TYPE:
+                raise PrivateDirectoryError(
+                    "Private directory contains an unsupported ACE type"
+                )
+
+            return (
+                ace_type,
+                ace_flags,
+                ace[1],
+                security.ConvertSidToStringSid(ace[2]),
+            )
+
+        actual_aces = sorted(
+            ace_signature(dacl, index)
+            for index in range(dacl.GetAceCount())
+        )
+
+        expected_aces = sorted(
+            ace_signature(expected_dacl, index)
+            for index in range(expected_dacl.GetAceCount())
+        )
+
+        if actual_aces != expected_aces:
+            raise PrivateDirectoryError(
+                "Private directory DACL differs from creation policy"
+            )
+
+    except PrivateDirectoryError:
+        raise
+    except Exception as exc:
+        raise PrivateDirectoryError(
+            "Cannot verify private directory security"
+        ) from exc
+
+    return directory
