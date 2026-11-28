@@ -119,6 +119,103 @@ def _current_token_user_sid() -> str:
         kernel.CloseHandle(token)
 
 
+def _assert_trusted_parent_acl(parent: Path) -> None:
+    """Reject parent DACLs allowing unauthorized mutation.
+
+    This validates the parent object only. It does not
+    establish protection of its complete ancestor chain
+    or provide atomic protection against path replacement.
+    """
+    import win32api
+    import win32security
+
+    security = win32security
+
+    descriptor = security.GetFileSecurity(
+        str(parent),
+        security.OWNER_SECURITY_INFORMATION
+        | security.DACL_SECURITY_INFORMATION,
+    )
+
+    owner = descriptor.GetSecurityDescriptorOwner()
+    control, _ = descriptor.GetSecurityDescriptorControl()
+    dacl = descriptor.GetSecurityDescriptorDacl()
+
+    if (
+        owner is None
+        or not (control & security.SE_DACL_PRESENT)
+        or dacl is None
+    ):
+        raise PrivateDirectoryError(
+            "Parent has an incomplete or NULL DACL"
+        )
+
+    current_user = security.ConvertStringSidToSid(
+        _current_token_user_sid()
+    )
+
+    trusted = {
+        security.ConvertSidToStringSid(current_user),
+        security.ConvertSidToStringSid(
+            security.CreateWellKnownSid(
+                security.WinLocalSystemSid
+            )
+        ),
+        security.ConvertSidToStringSid(
+            security.CreateWellKnownSid(
+                security.WinBuiltinAdministratorsSid
+            )
+        ),
+    }
+
+    current_sid = security.ConvertSidToStringSid(
+        current_user
+    )
+
+    if security.ConvertSidToStringSid(owner) != current_sid:
+        raise PrivateDirectoryError(
+            "Parent owner is not the current user"
+        )
+
+    # Only read, traverse and execute permissions
+    # are acceptable for untrusted principals.
+    # These are Windows file-object access masks.
+    harmless = (
+        0x00000001  # FILE_LIST_DIRECTORY
+        | 0x00000008  # FILE_READ_EA
+        | 0x00000020  # FILE_TRAVERSE
+        | 0x00000080  # FILE_READ_ATTRIBUTES
+        | 0x00020000  # READ_CONTROL
+        | 0x00100000  # SYNCHRONIZE
+        | 0x80000000  # GENERIC_READ
+        | 0x20000000  # GENERIC_EXECUTE
+    )
+
+    for index in range(dacl.GetAceCount()):
+        ace = dacl.GetAce(index)
+        ace_type, ace_flags = ace[0]
+
+        if ace_type != security.ACCESS_ALLOWED_ACE_TYPE:
+            raise PrivateDirectoryError(
+                "Parent contains an unsupported ACE type"
+            )
+
+        if ace_flags & security.INHERIT_ONLY_ACE:
+            continue
+
+        mask = ace[1]
+        sid = security.ConvertSidToStringSid(ace[2])
+
+        if sid in trusted:
+            continue
+
+        if mask & ~harmless:
+            raise PrivateDirectoryError(
+                "Parent grants mutation rights to "
+                "an untrusted principal"
+            )
+
+
 def create_private_directory(
     parent: str | Path,
     name: str,
@@ -163,6 +260,15 @@ def create_private_directory(
         raise PrivateDirectoryError(
             "Parent is not a plain existing directory"
         )
+
+    try:
+        _assert_trusted_parent_acl(parent_path)
+    except PrivateDirectoryError:
+        raise
+    except Exception as exc:
+        raise PrivateDirectoryError(
+            "Cannot verify parent directory security"
+        ) from exc
 
     target = parent_path / name
 

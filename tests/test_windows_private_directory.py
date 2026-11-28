@@ -14,9 +14,39 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_private_directory_is_created_and_writable(tmp_path):
+@pytest.fixture
+def trusted_parent(tmp_path):
+    win32security = pytest.importorskip("win32security")
+
+    from contextor.core.windows_private_directory import (
+        _current_token_user_sid,
+    )
+
+    user = _current_token_user_sid()
+
+    descriptor = (
+        win32security
+        .ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{user}D:P"
+            f"(A;OICI;FA;;;{user})"
+            "(A;OICI;FA;;;SY)"
+            "(A;OICI;FA;;;BA)",
+            1,
+        )
+    )
+
+    win32security.SetFileSecurity(
+        str(tmp_path),
+        win32security.DACL_SECURITY_INFORMATION,
+        descriptor,
+    )
+
+    return tmp_path
+
+
+def test_private_directory_is_created_and_writable(trusted_parent):
     target = create_private_directory(
-        tmp_path, "private-registry"
+        trusted_parent, "private-registry"
     )
 
     assert target.is_dir()
@@ -59,12 +89,12 @@ def test_invalid_directory_names_are_rejected(
         create_private_directory(tmp_path, name)
 
 
-def test_created_directory_has_protected_dacl(tmp_path):
+def test_created_directory_has_protected_dacl(trusted_parent):
     win32security = pytest.importorskip("win32security")
     win32api = pytest.importorskip("win32api")
 
     target = create_private_directory(
-        tmp_path, "private-registry"
+        trusted_parent, "private-registry"
     )
 
     information = (
@@ -117,3 +147,83 @@ def test_created_directory_has_protected_dacl(tmp_path):
             ace[0][0]
             == win32security.ACCESS_ALLOWED_ACE_TYPE
         )
+
+
+def test_parent_with_delete_child_for_everyone_is_rejected(
+    tmp_path,
+):
+    win32security = pytest.importorskip("win32security")
+
+    from contextor.core.windows_private_directory import (
+        _current_token_user_sid,
+    )
+
+    user = _current_token_user_sid()
+
+    descriptor = (
+        win32security
+        .ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{user}D:P"
+            f"(A;OICI;FA;;;{user})"
+            "(A;OICI;FA;;;SY)"
+            "(A;OICI;FA;;;BA)"
+            "(A;;0x40;;;WD)",
+            1,
+        )
+    )
+
+    win32security.SetFileSecurity(
+        str(tmp_path),
+        win32security.DACL_SECURITY_INFORMATION,
+        descriptor,
+    )
+
+    with pytest.raises(
+        PrivateDirectoryError,
+        match="mutation rights",
+    ):
+        create_private_directory(
+            tmp_path, "rejected-registry"
+        )
+
+    assert not (tmp_path / "rejected-registry").exists()
+
+
+def test_parent_with_write_dac_for_everyone_is_rejected(
+    tmp_path,
+):
+    win32security = pytest.importorskip("win32security")
+
+    from contextor.core.windows_private_directory import (
+        _current_token_user_sid,
+    )
+
+    user = _current_token_user_sid()
+
+    descriptor = (
+        win32security
+        .ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{user}D:P"
+            f"(A;OICI;FA;;;{user})"
+            "(A;OICI;FA;;;SY)"
+            "(A;OICI;FA;;;BA)"
+            "(A;;0x40000;;;WD)",
+            1,
+        )
+    )
+
+    win32security.SetFileSecurity(
+        str(tmp_path),
+        win32security.DACL_SECURITY_INFORMATION,
+        descriptor,
+    )
+
+    with pytest.raises(
+        PrivateDirectoryError,
+        match="mutation rights",
+    ):
+        create_private_directory(
+            tmp_path, "rejected-registry"
+        )
+
+    assert not (tmp_path / "rejected-registry").exists()
