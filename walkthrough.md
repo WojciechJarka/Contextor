@@ -1,176 +1,143 @@
-# P17-F3-I5-I2-I1 — enforce parent directory ACL
+# P17-F3-I5-I3 — private registry root provisioning
 
 ## FILES_CHANGED
 
-- `contextor/core/windows_private_directory.py`
-- `tests/test_windows_private_directory.py`
+- `contextor/core/private_registry_provisioning.py` (nowy)
+- `tests/test_private_registry_provisioning.py` (nowy)
 
 ## TESTS
 
-- `.venv/Scripts/python.exe -m pytest -q tests/test_windows_private_directory.py`: **12 passed in 0.80s**.
-- Izolowany rodzic z dodatkowym allow `Everyone: FILE_DELETE_CHILD` został odrzucony przed utworzeniem dziecka.
-- Izolowany rodzic z dodatkowym allow `Everyone: WRITE_DAC` został odrzucony przed utworzeniem dziecka.
-- Pozytywne testy tworzenia, zapisu, owner SID, protected DACL i trzech ACE przeszły z przygotowanym rodzicem.
+- `.venv/Scripts/python.exe -m pytest -q tests/test_private_registry_provisioning.py tests/test_windows_private_directory.py`: **17 passed in 2.40s**.
+- Fixture i testy używały wyłącznie izolowanych katalogów pytest. Testy potwierdziły utworzenie nowego root, użycie istniejącego zaufanego state directory, odmowę adopcji istniejącego root oraz odmowę przy `Everyone: DELETE_CHILD` na state directory.
+
+## Rzeczywiste ograniczenia ochrony
+
+- Kod sprawdza ACL `state.parent` i istniejącego `state`; nie poświadcza pełnego łańcucha przodków. To pozostaje obowiązkiem callera.
+- Walidacja po ścieżce i późniejsze `CreateDirectoryW` nie stanowią atomowej ochrony przed podmianą obiektu. Dwa następujące po sobie utworzenia `state` i `repositories` nie tworzą jednej transakcji. Nazwa testu `test_provisions_state_and_registry_atomically` sugeruje więcej niż dowodzą jego asercje: sprawdza stan końcowy i zapis, nie atomowość pary.
+- Funkcja nie przełącza runtime na nowy root, nie adoptuje istniejącego rejestru i nie migruje identity. Nie wykonano jej na produkcyjnym APPDATA.
 
 ## VERDICT
 
-**I5_I2_I1_PASS** — dosłowny kontrakt kontroli ACL wskazanego rodzica i testy przeszły. Kontrola nie poświadcza ACL przodków i nie chroni atomowo przed zamianą ścieżki między walidacją a `CreateDirectoryW`; te granice są jawnie opisane w funkcji. Nie zmieniono registry root ani mechanizmu `CreateDirectoryW`.
+**I5_I3_SCOPED_PASS** — dosłowny kod i wskazane testy przeszły. Nie jest to certyfikacja atomowości całego provisioningu ani bezpieczeństwa przodków; te warunki pozostają poza dowodem tego etapu.
 
 ## FULL_DIFFS
 
-### contextor/core/windows_private_directory.py
+### contextor/core/private_registry_provisioning.py
 
 ```diff
-diff --git a/contextor/core/windows_private_directory.py b/contextor/core/windows_private_directory.py
-index 97876c1..3c74050 100644
---- a/contextor/core/windows_private_directory.py
-+++ b/contextor/core/windows_private_directory.py
-@@ -119,6 +119,103 @@ def _current_token_user_sid() -> str:
-         kernel.CloseHandle(token)
- 
- 
-+def _assert_trusted_parent_acl(parent: Path) -> None:
-+    """Reject parent DACLs allowing unauthorized mutation.
+diff --git a/contextor/core/private_registry_provisioning.py b/contextor/core/private_registry_provisioning.py
+new file mode 100644
+index 0000000..712e4c4
+--- /dev/null
++++ b/contextor/core/private_registry_provisioning.py
+@@ -0,0 +1,68 @@
++"""Explicit provisioning of a private repository registry root."""
 +
-+    This validates the parent object only. It does not
-+    establish protection of its complete ancestor chain
-+    or provide atomic protection against path replacement.
++from __future__ import annotations
++
++from pathlib import Path
++
++from contextor.core.windows_private_directory import (
++    PrivateDirectoryError,
++    _assert_trusted_parent_acl,
++    create_private_directory,
++)
++
++
++def provision_private_registry_root(
++    state_directory: str | Path,
++) -> Path:
 +    """
-+    import win32api
-+    import win32security
++    Create a new private registry root beneath a selected
++    Contextor state directory.
 +
-+    security = win32security
++    Does not adopt an existing registry root.
++    Does not migrate identities or change runtime routing.
 +
-+    descriptor = security.GetFileSecurity(
-+        str(parent),
-+        security.OWNER_SECURITY_INFORMATION
-+        | security.DACL_SECURITY_INFORMATION,
-+    )
++    The caller must separately establish trust in the
++    ancestors of the state directory's parent.
++    """
++    state = Path(state_directory).expanduser()
 +
-+    owner = descriptor.GetSecurityDescriptorOwner()
-+    control, _ = descriptor.GetSecurityDescriptorControl()
-+    dacl = descriptor.GetSecurityDescriptorDacl()
++    if not state.is_absolute():
++        raise ValueError(
++            "State directory must be absolute"
++        )
++
++    parent = state.parent
 +
 +    if (
-+        owner is None
-+        or not (control & security.SE_DACL_PRESENT)
-+        or dacl is None
++        not parent.is_dir()
++        or parent.is_symlink()
++        or parent.is_junction()
 +    ):
 +        raise PrivateDirectoryError(
-+            "Parent has an incomplete or NULL DACL"
++            "State directory parent is invalid"
 +        )
 +
-+    current_user = security.ConvertStringSidToSid(
-+        _current_token_user_sid()
-+    )
++    _assert_trusted_parent_acl(parent)
 +
-+    trusted = {
-+        security.ConvertSidToStringSid(current_user),
-+        security.ConvertSidToStringSid(
-+            security.CreateWellKnownSid(
-+                security.WinLocalSystemSid
-+            )
-+        ),
-+        security.ConvertSidToStringSid(
-+            security.CreateWellKnownSid(
-+                security.WinBuiltinAdministratorsSid
-+            )
-+        ),
-+    }
-+
-+    current_sid = security.ConvertSidToStringSid(
-+        current_user
-+    )
-+
-+    if security.ConvertSidToStringSid(owner) != current_sid:
++    if state.is_symlink() or state.is_junction():
 +        raise PrivateDirectoryError(
-+            "Parent owner is not the current user"
++            "State directory is a reparse point"
 +        )
 +
-+    # Only read, traverse and execute permissions
-+    # are acceptable for untrusted principals.
-+    # These are Windows file-object access masks.
-+    harmless = (
-+        0x00000001  # FILE_LIST_DIRECTORY
-+        | 0x00000008  # FILE_READ_EA
-+        | 0x00000020  # FILE_TRAVERSE
-+        | 0x00000080  # FILE_READ_ATTRIBUTES
-+        | 0x00020000  # READ_CONTROL
-+        | 0x00100000  # SYNCHRONIZE
-+        | 0x80000000  # GENERIC_READ
-+        | 0x20000000  # GENERIC_EXECUTE
++    if state.exists():
++        if not state.is_dir():
++            raise PrivateDirectoryError(
++                "State directory is not a directory"
++            )
++
++        _assert_trusted_parent_acl(state)
++    else:
++        create_private_directory(
++            parent,
++            state.name,
++        )
++
++    return create_private_directory(
++        state,
++        "repositories",
 +    )
-+
-+    for index in range(dacl.GetAceCount()):
-+        ace = dacl.GetAce(index)
-+        ace_type, ace_flags = ace[0]
-+
-+        if ace_type != security.ACCESS_ALLOWED_ACE_TYPE:
-+            raise PrivateDirectoryError(
-+                "Parent contains an unsupported ACE type"
-+            )
-+
-+        if ace_flags & security.INHERIT_ONLY_ACE:
-+            continue
-+
-+        mask = ace[1]
-+        sid = security.ConvertSidToStringSid(ace[2])
-+
-+        if sid in trusted:
-+            continue
-+
-+        if mask & ~harmless:
-+            raise PrivateDirectoryError(
-+                "Parent grants mutation rights to "
-+                "an untrusted principal"
-+            )
-+
-+
- def create_private_directory(
-     parent: str | Path,
-     name: str,
-@@ -164,6 +261,15 @@ def create_private_directory(
-             "Parent is not a plain existing directory"
-         )
- 
-+    try:
-+        _assert_trusted_parent_acl(parent_path)
-+    except PrivateDirectoryError:
-+        raise
-+    except Exception as exc:
-+        raise PrivateDirectoryError(
-+            "Cannot verify parent directory security"
-+        ) from exc
-+
-     target = parent_path / name
- 
-     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
 ```
 
-### tests/test_windows_private_directory.py
+### tests/test_private_registry_provisioning.py
 
 ```diff
-diff --git a/tests/test_windows_private_directory.py b/tests/test_windows_private_directory.py
-index 48ee7e4..eb6817b 100644
---- a/tests/test_windows_private_directory.py
-+++ b/tests/test_windows_private_directory.py
-@@ -14,9 +14,39 @@ pytestmark = pytest.mark.skipif(
- )
- 
- 
--def test_private_directory_is_created_and_writable(tmp_path):
-+@pytest.fixture
-+def trusted_parent(tmp_path):
-+    win32security = pytest.importorskip("win32security")
+diff --git a/tests/test_private_registry_provisioning.py b/tests/test_private_registry_provisioning.py
+new file mode 100644
+index 0000000..43f3e83
+--- /dev/null
++++ b/tests/test_private_registry_provisioning.py
+@@ -0,0 +1,152 @@
++import os
 +
-+    from contextor.core.windows_private_directory import (
-+        _current_token_user_sid,
-+    )
++import pytest
++
++from contextor.core.private_registry_provisioning import (
++    provision_private_registry_root,
++)
++from contextor.core.windows_private_directory import (
++    PrivateDirectoryError,
++    _current_token_user_sid,
++    create_private_directory,
++)
++
++
++pytestmark = pytest.mark.skipif(
++    os.name != "nt",
++    reason="Windows security descriptor contract",
++)
++
++
++@pytest.fixture
++def trusted_base(tmp_path):
++    security = pytest.importorskip("win32security")
 +
 +    user = _current_token_user_sid()
 +
 +    descriptor = (
-+        win32security
++        security
 +        .ConvertStringSecurityDescriptorToSecurityDescriptor(
 +            f"O:{user}D:P"
 +            f"(A;OICI;FA;;;{user})"
@@ -180,56 +147,88 @@ index 48ee7e4..eb6817b 100644
 +        )
 +    )
 +
-+    win32security.SetFileSecurity(
++    security.SetFileSecurity(
 +        str(tmp_path),
-+        win32security.DACL_SECURITY_INFORMATION,
++        security.DACL_SECURITY_INFORMATION,
 +        descriptor,
 +    )
 +
 +    return tmp_path
 +
 +
-+def test_private_directory_is_created_and_writable(trusted_parent):
-     target = create_private_directory(
--        tmp_path, "private-registry"
-+        trusted_parent, "private-registry"
-     )
- 
-     assert target.is_dir()
-@@ -59,12 +89,12 @@ def test_invalid_directory_names_are_rejected(
-         create_private_directory(tmp_path, name)
- 
- 
--def test_created_directory_has_protected_dacl(tmp_path):
-+def test_created_directory_has_protected_dacl(trusted_parent):
-     win32security = pytest.importorskip("win32security")
-     win32api = pytest.importorskip("win32api")
- 
-     target = create_private_directory(
--        tmp_path, "private-registry"
-+        trusted_parent, "private-registry"
-     )
- 
-     information = (
-@@ -117,3 +147,83 @@ def test_created_directory_has_protected_dacl(tmp_path):
-             ace[0][0]
-             == win32security.ACCESS_ALLOWED_ACE_TYPE
-         )
-+
-+
-+def test_parent_with_delete_child_for_everyone_is_rejected(
-+    tmp_path,
++def test_provisions_state_and_registry_atomically(
++    trusted_base,
 +):
-+    win32security = pytest.importorskip("win32security")
++    state = trusted_base / "Contextor"
 +
-+    from contextor.core.windows_private_directory import (
-+        _current_token_user_sid,
++    registry = provision_private_registry_root(
++        state
++    )
++
++    assert registry == state / "repositories"
++    assert registry.is_dir()
++
++    marker = registry / "marker.json"
++    marker.write_text("{}", encoding="utf-8")
++    assert marker.read_text(encoding="utf-8") == "{}"
++
++
++def test_reuses_trusted_state_directory(
++    trusted_base,
++):
++    state = create_private_directory(
++        trusted_base,
++        "Contextor",
++    )
++
++    registry = provision_private_registry_root(
++        state
++    )
++
++    assert registry.is_dir()
++
++
++def test_refuses_existing_registry_root(
++    trusted_base,
++):
++    state = create_private_directory(
++        trusted_base,
++        "Contextor",
++    )
++
++    registry = create_private_directory(
++        state,
++        "repositories",
++    )
++
++    marker = registry / "identity.txt"
++    marker.write_text(
++        "preserved",
++        encoding="utf-8",
++    )
++
++    with pytest.raises(OSError):
++        provision_private_registry_root(state)
++
++    assert marker.read_text(
++        encoding="utf-8"
++    ) == "preserved"
++
++
++def test_rejects_unsafe_state_parent(
++    trusted_base,
++):
++    security = pytest.importorskip("win32security")
++
++    state = create_private_directory(
++        trusted_base,
++        "Contextor",
 +    )
 +
 +    user = _current_token_user_sid()
 +
 +    descriptor = (
-+        win32security
++        security
 +        .ConvertStringSecurityDescriptorToSecurityDescriptor(
 +            f"O:{user}D:P"
 +            f"(A;OICI;FA;;;{user})"
@@ -240,9 +239,9 @@ index 48ee7e4..eb6817b 100644
 +        )
 +    )
 +
-+    win32security.SetFileSecurity(
-+        str(tmp_path),
-+        win32security.DACL_SECURITY_INFORMATION,
++    security.SetFileSecurity(
++        str(state),
++        security.DACL_SECURITY_INFORMATION,
 +        descriptor,
 +    )
 +
@@ -250,49 +249,17 @@ index 48ee7e4..eb6817b 100644
 +        PrivateDirectoryError,
 +        match="mutation rights",
 +    ):
-+        create_private_directory(
-+            tmp_path, "rejected-registry"
-+        )
++        provision_private_registry_root(state)
 +
-+    assert not (tmp_path / "rejected-registry").exists()
++    assert not (state / "repositories").exists()
 +
 +
-+def test_parent_with_write_dac_for_everyone_is_rejected(
-+    tmp_path,
-+):
-+    win32security = pytest.importorskip("win32security")
-+
-+    from contextor.core.windows_private_directory import (
-+        _current_token_user_sid,
-+    )
-+
-+    user = _current_token_user_sid()
-+
-+    descriptor = (
-+        win32security
-+        .ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            f"O:{user}D:P"
-+            f"(A;OICI;FA;;;{user})"
-+            "(A;OICI;FA;;;SY)"
-+            "(A;OICI;FA;;;BA)"
-+            "(A;;0x40000;;;WD)",
-+            1,
-+        )
-+    )
-+
-+    win32security.SetFileSecurity(
-+        str(tmp_path),
-+        win32security.DACL_SECURITY_INFORMATION,
-+        descriptor,
-+    )
-+
++def test_rejects_relative_state_path():
 +    with pytest.raises(
-+        PrivateDirectoryError,
-+        match="mutation rights",
++        ValueError,
++        match="absolute",
 +    ):
-+        create_private_directory(
-+            tmp_path, "rejected-registry"
++        provision_private_registry_root(
++            "relative-state"
 +        )
-+
-+    assert not (tmp_path / "rejected-registry").exists()
 ```
