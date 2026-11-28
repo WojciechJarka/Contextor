@@ -61,6 +61,7 @@ def test_invalid_directory_names_are_rejected(
 
 def test_created_directory_has_protected_dacl(tmp_path):
     win32security = pytest.importorskip("win32security")
+    win32api = pytest.importorskip("win32api")
 
     target = create_private_directory(
         tmp_path, "private-registry"
@@ -76,7 +77,7 @@ def test_created_directory_has_protected_dacl(tmp_path):
     )
 
     token = win32security.OpenProcessToken(
-        win32security.GetCurrentProcess(),
+        win32api.GetCurrentProcess(),
         win32security.TOKEN_QUERY,
     )
 
