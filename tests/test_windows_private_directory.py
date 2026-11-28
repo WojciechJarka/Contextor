@@ -86,9 +86,10 @@ def test_created_directory_has_protected_dacl(tmp_path):
         win32security.TokenUser,
     )[0]
 
-    assert win32security.EqualSid(
-        descriptor.GetSecurityDescriptorOwner(),
-        current_user,
+    assert win32security.ConvertSidToStringSid(
+        descriptor.GetSecurityDescriptorOwner()
+    ) == win32security.ConvertSidToStringSid(
+        current_user
     )
 
     control, _ = descriptor.GetSecurityDescriptorControl()
