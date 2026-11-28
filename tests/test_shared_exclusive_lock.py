@@ -12,42 +12,108 @@ from contextor.core.shared_exclusive_lock import (
 
 
 def _hold_lock(path: str, mode: LockMode, ready, release) -> None:
-    with acquire_file_lock(Path(path), mode):
-        ready.set()
-        if not release.wait(timeout=20):
-            raise TimeoutError("worker release was not signaled")
+    try:
+        with acquire_file_lock(Path(path), mode):
+            ready.send_bytes(b"ready")
+            ready.close()
+
+            if not release.poll(20):
+                raise TimeoutError(
+                    "worker release was not signaled"
+                )
+
+            if release.recv_bytes() != b"release":
+                raise RuntimeError(
+                    "invalid worker release signal"
+                )
+    finally:
+        ready.close()
+        release.close()
 
 
 def _start_holder(path: Path, mode: LockMode):
     context = multiprocessing.get_context("spawn")
-    ready = context.Event()
-    release = context.Event()
+
+    ready_receiver, ready_sender = context.Pipe(
+        duplex=False
+    )
+    release_receiver, release_sender = context.Pipe(
+        duplex=False
+    )
+
     process = context.Process(
         target=_hold_lock,
-        args=(str(path), mode, ready, release),
+        args=(
+            str(path),
+            mode,
+            ready_sender,
+            release_receiver,
+        ),
     )
-    process.start()
-    if not ready.wait(timeout=10):
-        _cleanup_holder(process, release)
-        pytest.fail("worker did not acquire lock")
-    return process, release
+
+    try:
+        process.start()
+    except BaseException:
+        ready_receiver.close()
+        ready_sender.close()
+        release_receiver.close()
+        release_sender.close()
+        raise
+
+    ready_sender.close()
+    release_receiver.close()
+
+    try:
+        if not ready_receiver.poll(10):
+            pytest.fail("worker did not acquire lock")
+
+        try:
+            signal = ready_receiver.recv_bytes()
+        except EOFError:
+            pytest.fail(
+                "worker exited before acquiring lock"
+            )
+
+        assert signal == b"ready"
+
+        return process, release_sender
+
+    except BaseException:
+        _cleanup_holder(process, release_sender)
+        raise
+
+    finally:
+        ready_receiver.close()
 
 
 def _finish_holder(process, release) -> None:
-    release.set()
+    try:
+        release.send_bytes(b"release")
+    finally:
+        release.close()
+
     process.join(timeout=10)
     assert process.exitcode == 0
 
 
 def _cleanup_holder(process, release) -> None:
-    release.set()
+    release.close()
+
     process.join(timeout=3)
+
     if process.is_alive():
         process.terminate()
         process.join(timeout=5)
+
     if process.is_alive():
         process.kill()
         process.join(timeout=5)
+
+    assert not process.is_alive(), (
+        "worker could not be terminated"
+    )
+
+    process.close()
 
 
 def test_shared_locks_coexist(tmp_path):
