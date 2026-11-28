@@ -397,11 +397,40 @@ def test_descriptor_read_failure_is_fail_closed(
 def test_accepts_actually_created_private_directory(
     tmp_path,
     security,
+    principals,
 ):
-    private._assert_trusted_parent_acl(tmp_path)
+    parent = tmp_path / "trusted-parent"
+    parent.mkdir()
+
+    parent_descriptor = _descriptor(
+        security,
+        _sddl(
+            principals["current"],
+            _canonical_aces(principals),
+        ),
+    )
+
+    parent_dacl = (
+        parent_descriptor.GetSecurityDescriptorDacl()
+    )
+
+    assert parent_dacl is not None
+
+    security.SetNamedSecurityInfo(
+        str(parent),
+        security.SE_FILE_OBJECT,
+        security.DACL_SECURITY_INFORMATION
+        | security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        parent_dacl,
+        None,
+    )
+
+    private._assert_trusted_parent_acl(parent)
 
     child = private.create_private_directory(
-        tmp_path,
+        parent,
         "private-child",
     )
 
@@ -411,7 +440,10 @@ def test_accepts_actually_created_private_directory(
     )
 
     before = (
-        security.GetFileSecurity(str(child), information)
+        security.GetFileSecurity(
+            str(child),
+            information,
+        )
         .GetSecurityDescriptorBinaryForm()
     )
 
@@ -420,7 +452,10 @@ def test_accepts_actually_created_private_directory(
     ) == child
 
     after = (
-        security.GetFileSecurity(str(child), information)
+        security.GetFileSecurity(
+            str(child),
+            information,
+        )
         .GetSecurityDescriptorBinaryForm()
     )
 
