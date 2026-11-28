@@ -1,82 +1,27 @@
-# P17-F3-I6-I3-R1 — deterministic ACL test fixture
+# P17-F3-I6-I3-R2 — security descriptor buffer correction
 
 ## FILES_CHANGED
 
-- `tests/test_windows_private_directory_validation.py`: zastąpiono wyłącznie `test_accepts_actually_created_private_directory` dokładną funkcją z promptu.
-- `walkthrough.md`: ten raport. Brak zmian kodu produkcyjnego i pozostałych testów.
+- `tests/test_windows_private_directory_validation.py`: wyłącznie dwa odczyty deskryptora w `test_accepts_actually_created_private_directory` używają `bytes(PySECURITY_DESCRIPTOR)` zamiast nieistniejącej metody. Fixture, walidacja, asercje i produkcja bez zmian.
+- `walkthrough.md`: ten raport.
 
 ## TESTS
 
-- `.\.venv\Scripts\python.exe -m pytest -x -vv tests/test_windows_private_directory_validation.py::test_accepts_actually_created_private_directory`: **FAILED**.
-- Fixture utworzyła izolowany `trusted-parent`, ustawiła DACL przez rzeczywiste `SetNamedSecurityInfo`, przeszła `_assert_trusted_parent_acl(parent)` i `create_private_directory(parent, "private-child")`. Dziecko zostało rzeczywiście utworzone.
-- Test zatrzymał się **przed** `validate_private_directory(child)` przy `security.GetFileSecurity(str(child), information).GetSecurityDescriptorBinaryForm()` (linia 447). Rzeczywisty obiekt `PySECURITY_DESCRIPTOR` w używanym pywin32 nie udostępnia metody `GetSecurityDescriptorBinaryForm`.
-- Nie wykonano 21-testowego ani 55-testowego zestawu, ponieważ pierwszy wskazany test nie przeszedł. Nie wykonano celowanej kontroli MCP, ponieważ specyfikacja przewiduje ją po pozytywnych testach.
-- Zgodność rzeczywistej DACL dziecka z polityką tworzenia i niezmienność deskryptora podczas walidacji pozostają **UNKNOWN**: do walidacji nie doszło. Nie ma podstaw do PASS.
+- Test integracyjny: **1 passed in 0.76s**.
+- Plik I3: **21 passed in 1.54s**.
+- Wskazany zestaw regresyjny: **55 passed in 1.99s** na lokalnym CPython 3.15.2/Windows.
+- **RUNTIME_VERIFIED:** Test utworzył izolowany trusted parent z DACL ustawioną przez Windows API, następnie rzeczywiste `create_private_directory()` utworzyło dziecko. `validate_private_directory(child) == child` potwierdziło, że rzeczywisty owner, protected DACL i komplet ACE odpowiadają polityce tworzenia. Żadna funkcja ACL nie była mockowana w tym teście.
+- **RUNTIME_VERIFIED:** `before == after` porównuje binarne reprezentacje deskryptora odczytanego z rzeczywistego dziecka przed i po walidacji. To dowód niezmienności odczytanych `OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION` w tej próbie; nie obejmuje SACL ani równoczesnej podmiany ścieżki.
+- **CONTRACT_PROVED:** [Dokumentacja PySECURITY_DESCRIPTOR](https://timgolden.me.uk/pywin32-docs/PySECURITY_DESCRIPTOR.html) potwierdza buffer interface; `bytes(descriptor)` korzysta z tej reprezentacji. Wskazana wcześniej metoda nie należy do udokumentowanego interfejsu.
 
-## Dokładny błąd
+## Kontrola MCP i ograniczenia
 
-```text
-_______________ test_accepts_actually_created_private_directory _______________
-
-tmp_path = WindowsPath('C:/Users/DafoO/AppData/Local/Temp/pytest-of-DafoO/pytest-1455/test_accepts_actually_created_0')
-security = <module 'win32security' from 'C:\Temp\Contextor_Repo\.venv\Lib\site-packages\win32\win32security.pyd'>
-principals = {'current': 'S-1-5-21-1851196522-4077178944-3142978928-1001', 'system': 'S-1-5-18', 'administrators': 'S-1-5-32-544', 'everyone': 'S-1-1-0'}
-
-    def test_accepts_actually_created_private_directory(
-        tmp_path,
-        security,
-        principals,
-    ):
-        parent = tmp_path / "trusted-parent"
-        parent.mkdir()
-        parent_descriptor = _descriptor(
-            security,
-            _sddl(
-                principals["current"],
-                _canonical_aces(principals),
-            ),
-        )
-        parent_dacl = (
-            parent_descriptor.GetSecurityDescriptorDacl()
-        )
-        assert parent_dacl is not None
-        security.SetNamedSecurityInfo(
-            str(parent),
-            security.SE_FILE_OBJECT,
-            security.DACL_SECURITY_INFORMATION
-            | security.PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            parent_dacl,
-            None,
-        )
-        private._assert_trusted_parent_acl(parent)
-        child = private.create_private_directory(
-            parent,
-            "private-child",
-        )
-        information = (
-            security.OWNER_SECURITY_INFORMATION
-            | security.DACL_SECURITY_INFORMATION
-        )
-        before = (
-            security.GetFileSecurity(
-                str(child),
-                information,
-            )
->           .GetSecurityDescriptorBinaryForm()
-             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        )
-E       AttributeError: 'PySECURITY_DESCRIPTOR' object has no attribute 'GetSecurityDescriptorBinaryForm'. Did you mean '.GetSecurityDescriptorControl' instead of '.GetSecurityDescriptorBinaryForm'?
-
-tests\test_windows_private_directory_validation.py:447: AttributeError
-```
-
-Jest to niezgodność dostarczonej asercji z rzeczywistym API pywin32, nie dowód rozbieżności ACL. Nie zmieniono metody porównania, asercji ani implementacji samodzielnie.
+- Contextor MCP: `get_module_context` oraz `get_symbol_implementation` dla `validate_private_directory`, `_private_directory_sddl`, `create_private_directory` zwróciły aktualne sygnatury i implementacje, `workspace_sync=verified`, `canonical_state=fresh`, rewizja **1624**, `syntax_errors=0`.
+- Zgodność modelu ze źródłem dotyczy wskazanego modułu; PASS nie certyfikuje całego projektu ani LIVE runtime po restarcie. Nie badano innych tokenów, POSIX ani odporności na podmianę katalogu między kontrolą a późniejszym użyciem.
 
 ## VERDICT
 
-**BLOCKED** — wymagany test integracyjny nie osiąga validatora z powodu niedostępnej metody pywin32. Potrzebna poprawiona instrukcja testowa.
+**PASS** — odczytowa walidacja istniejącego prywatnego katalogu przeszła test z rzeczywistym deskryptorem; porównanie binarne wykazało brak jego zmiany w trakcie walidacji.
 
 ## FULL_DIFFS
 
@@ -84,74 +29,34 @@ Jest to niezgodność dostarczonej asercji z rzeczywistym API pywin32, nie dowó
 
 ```diff
 diff --git a/tests/test_windows_private_directory_validation.py b/tests/test_windows_private_directory_validation.py
-index 2638a70..5d3633c 100644
+index 5d3633c..1ea5684 100644
 --- a/tests/test_windows_private_directory_validation.py
 +++ b/tests/test_windows_private_directory_validation.py
-@@ -397,11 +397,40 @@ def test_descriptor_read_failure_is_fail_closed(
- def test_accepts_actually_created_private_directory(
-     tmp_path,
-     security,
-+    principals,
- ):
--    private._assert_trusted_parent_acl(tmp_path)
-+    parent = tmp_path / "trusted-parent"
-+    parent.mkdir()
-+
-+    parent_descriptor = _descriptor(
-+        security,
-+        _sddl(
-+            principals["current"],
-+            _canonical_aces(principals),
-+        ),
-+    )
-+
-+    parent_dacl = (
-+        parent_descriptor.GetSecurityDescriptorDacl()
-+    )
-+
-+    assert parent_dacl is not None
-+
-+    security.SetNamedSecurityInfo(
-+        str(parent),
-+        security.SE_FILE_OBJECT,
-+        security.DACL_SECURITY_INFORMATION
-+        | security.PROTECTED_DACL_SECURITY_INFORMATION,
-+        None,
-+        None,
-+        parent_dacl,
-+        None,
-+    )
-+
-+    private._assert_trusted_parent_acl(parent)
- 
-     child = private.create_private_directory(
--        tmp_path,
-+        parent,
-         "private-child",
+@@ -439,24 +439,22 @@ def test_accepts_actually_created_private_directory(
+         | security.DACL_SECURITY_INFORMATION
      )
  
-@@ -411,7 +440,10 @@ def test_accepts_actually_created_private_directory(
+-    before = (
++    before = bytes(
+         security.GetFileSecurity(
+             str(child),
+             information,
+         )
+-        .GetSecurityDescriptorBinaryForm()
      )
  
-     before = (
--        security.GetFileSecurity(str(child), information)
-+        security.GetFileSecurity(
-+            str(child),
-+            information,
-+        )
-         .GetSecurityDescriptorBinaryForm()
-     )
- 
-@@ -420,7 +452,10 @@ def test_accepts_actually_created_private_directory(
+     assert private.validate_private_directory(
+         child
      ) == child
  
-     after = (
--        security.GetFileSecurity(str(child), information)
-+        security.GetFileSecurity(
-+            str(child),
-+            information,
-+        )
-         .GetSecurityDescriptorBinaryForm()
+-    after = (
++    after = bytes(
+         security.GetFileSecurity(
+             str(child),
+             information,
+         )
+-        .GetSecurityDescriptorBinaryForm()
      )
  
+     assert after == before
 ```

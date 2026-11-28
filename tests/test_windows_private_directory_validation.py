@@ -439,24 +439,22 @@ def test_accepts_actually_created_private_directory(
         | security.DACL_SECURITY_INFORMATION
     )
 
-    before = (
+    before = bytes(
         security.GetFileSecurity(
             str(child),
             information,
         )
-        .GetSecurityDescriptorBinaryForm()
     )
 
     assert private.validate_private_directory(
         child
     ) == child
 
-    after = (
+    after = bytes(
         security.GetFileSecurity(
             str(child),
             information,
         )
-        .GetSecurityDescriptorBinaryForm()
     )
 
     assert after == before
