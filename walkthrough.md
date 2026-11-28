@@ -1,577 +1,513 @@
-# P17-F3-I6-I5 — admission directory provisioning
+# P17-F3-I6-I6 — registry admission lifecycle
 
 ## FILES_CHANGED
 
-- `contextor/core/registry_admission_directory.py` — nowy provisioning katalogu admission pod profilem systemowym; tworzenie lub walidacja istniejącego katalogu.
-- `tests/test_registry_admission_directory.py` — dziewięć testów izolowanego katalogu, odmów i zbieżności międzyprocesowej.
+- `contextor/core/registry_admission.py` — nowy wrapper SHARED/EXCLUSIVE wokół zatwierdzonego provisioningu katalogu i OS locka, z kontrolą typu pliku przed i po nabyciu.
+- `tests/test_registry_admission.py` — 16 testów współbieżności, konfliktów, wyjątków i walidacji pliku locka.
 - `walkthrough.md` — raport.
 
 ## TESTS
 
-- `.\.venv\Scripts\python.exe -m pytest -x -q -o faulthandler_timeout=30 tests/test_registry_admission_directory.py`: **9 passed in 2.22s**.
-- Wskazany zestaw regresyjny: **93 passed in 11.14s**.
-- **RUNTIME_VERIFIED:** Nowy katalog powstał w izolowanym profilu i przeszedł `validate_private_directory()`. Ponowne wywołanie zachowało sentinel i binarną reprezentację deskryptora. Istniejący katalog z nadmiarowym ACE został odrzucony bez zmiany deskryptora; istniejący plik nie został zastąpiony.
-- **RUNTIME_VERIFIED:** Dwa osobne procesy otrzymały tę samą ścieżkę i końcowy katalog przeszedł walidację rzeczywistego deskryptora. Jednoczesne wysłanie sygnału startu nie dowodzi, że oba procesy wykonały `CreateDirectoryW` dokładnie równocześnie.
-- **CODE_PATH_PROVED:** Wyłącznie `ERROR_ALREADY_EXISTS` po nieudanym tworzeniu przechodzi do walidacji; inne błędy kończą operację. Każdy wynik przechodzi `validate_private_directory()`. Brak fallbacku, naprawy ACL i adopcji niezweryfikowanego katalogu.
+- `.\.venv\Scripts\python.exe -m pytest -x -q -o faulthandler_timeout=30 tests/test_registry_admission.py`: **16 passed in 4.90s**.
+- Wskazany zestaw regresyjny: **109 passed in 13.23s**.
+- **RUNTIME_VERIFIED:** Równoczesne konteksty SHARED współistnieją. SHARED blokuje EXCLUSIVE, EXCLUSIVE blokuje SHARED i drugi EXCLUSIVE; po zwolnieniu oba tryby można ponownie nabyć. Osobny proces trzymający SHARED blokował EXCLUSIVE w procesie głównym; po jego zakończeniu EXCLUSIVE przeszło.
+- **RUNTIME_VERIFIED:** Wyjątki `OSError` i `LockUnavailableError` podniesione przez ciało chronionego kontekstu zachowały typ i tożsamość. Błąd drugiej walidacji pliku locka zwolnił lock i pozwolił później nabyć EXCLUSIVE.
+- **RUNTIME_VERIFIED:** Istniejący plik locka i jego zawartość zostały zachowane. Katalog pod nazwą locka i plik z wieloma hardlinkami zostały odrzucone. Błąd provisioningu nie uruchomił nabywania.
+- **CODE_PATH_PROVED:** Konflikt mapuje się na `RegistryAdmissionUnavailableError`; inne błędy nabycia na `RegistryAdmissionError`. Kontrola `lstat` jest przed i po nabyciu, bez usuwania pliku, retry, timeout i globalnego cache uchwytów.
 
 ## Kontrola MCP
 
-- Pierwszy odczyt nowego modułu: brak w grafie i `workspace_sync=unverified`. Celowana `analyze_single_file` zakończyła się sukcesem.
-- Po analizie `get_module_context` i `get_symbol_implementation(provision_registry_admission_directory)`: `workspace_sync=verified`, `canonical_state=fresh`, rewizja **1627**, `syntax_errors=0`; sygnatura i pełne ciało zgodne ze źródłem.
-- Graf wykazuje dokładnie dwie wychodzące zależności repozytoryjne: `windows_private_directory` i `windows_user_profile`.
+- `get_symbol_implementation` dla `registry_runtime_admission` i `registry_migration_admission` oraz `get_module_context`: `workspace_sync=verified`, `canonical_state=fresh`, rewizja **1630**, `syntax_errors=0`; sygnatury i implementacje zgodne ze źródłem.
+- Graf modułu pokazuje dwie wychodzące zależności: `registry_admission_directory` i `shared_exclusive_lock`. Pierwszy równoległy `get_module_context` zwrócił błąd narzędzia `Resource deadlock avoided`; pojedyncze ponowienie zakończyło się poprawnie. Nie wykonano pełnego audytu.
 
 ## Ograniczenia i UNKNOWN
 
-- PASS dotyczy wyłącznie provisioningu katalogu na badanym Windows. Nie utworzono katalogu w rzeczywistym profilu, nie nabyto locka i nie uruchomiono migracji.
-- `Path.lstat`, kontrola rodzica, `CreateDirectoryW` i walidacja dziecka są osobnymi operacjami ścieżkowymi; wcześniejsze ograniczenie podmiany ścieżki między nimi pozostaje. Test nie obejmuje innego konta, administratora/SYSTEM ani wszystkich sesji tego samego SID.
+- Testy nowego wrappera izolują provider katalogu przez fixture; nie dowodzą ochrony produkcyjnej ścieżki. Testy locka po śmierci procesu pochodzą z wcześniejszego I1 i nie były tu powtarzane.
+- `lstat` przed/po nie wiąże obiektu pliku atomowo z otwartym deskryptorem; podmiana ścieżki między kontrolą a użyciem pozostaje ograniczeniem. Nie badano procesu z tym samym tokenem ani administratora/SYSTEM.
+- Mechanizm nie jest jeszcze zintegrowany z Desktop, CLI, MCP, LIVE, rejestrem ani migratorem. PASS nie oznacza globalnej bariery admission dla obecnego runtime.
 
 ## VERDICT
 
-**PASS** — wskazany kontrakt provisioningu katalogu admission został spełniony w izolowanych testach. Nie jest to PASS całego admission lifecycle.
+**PASS** — zakres samego wrappera admission i jego wskazanych testów został spełniony.
 
 ## FULL_DIFFS
 
-### contextor/core/registry_admission_directory.py
+### contextor/core/registry_admission.py
 
 ```diff
-diff --git a/contextor/core/registry_admission_directory.py b/contextor/core/registry_admission_directory.py
+diff --git a/contextor/core/registry_admission.py b/contextor/core/registry_admission.py
 new file mode 100644
-index 0000000..2bc34dc
+index 0000000..2e66617
 --- /dev/null
-+++ b/contextor/core/registry_admission_directory.py
-@@ -0,0 +1,86 @@
++++ b/contextor/core/registry_admission.py
+@@ -0,0 +1,115 @@
 +
-+"""Provision the Windows registry migration admission directory."""
++"""Process-scoped admission for offline registry migration."""
 +
 +from __future__ import annotations
 +
 +import stat
++from contextlib import contextmanager
 +from pathlib import Path
++from typing import Iterator
 +
-+from contextor.core.windows_private_directory import (
-+    PrivateDirectoryError,
-+    _assert_trusted_parent_acl,
-+    create_private_directory,
-+    validate_private_directory,
++from contextor.core.registry_admission_directory import (
++    provision_registry_admission_directory,
 +)
-+from contextor.core.windows_user_profile import (
-+    current_windows_user_profile,
++from contextor.core.shared_exclusive_lock import (
++    LockMode,
++    LockUnavailableError,
++    acquire_file_lock,
 +)
 +
 +
-+ADMISSION_DIRECTORY_NAME = ".contextor-admission"
-+
-+ERROR_ALREADY_EXISTS = 183
++ADMISSION_LOCK_NAME = "registry-admission.lock"
 +
 +
-+def provision_registry_admission_directory() -> Path:
-+    """Create or validate the current user's admission directory.
++class RegistryAdmissionError(RuntimeError):
++    """Registry admission could not be established."""
 +
-+    Existing directories are never repaired or modified.
 +
-+    The location is independent of Contextor configuration,
-+    installation paths, repository identities and registry roots.
++class RegistryAdmissionUnavailableError(
++    RegistryAdmissionError
++):
++    """Another owner holds incompatible registry admission."""
 +
-+    This operation does not acquire admission or establish
-+    atomic protection against concurrent path replacement.
-+    """
-+    profile = current_windows_user_profile()
 +
++def _validate_lock_file(path: Path) -> None:
 +    try:
-+        metadata = profile.lstat()
++        metadata = path.lstat()
++    except FileNotFoundError:
++        return
 +
-+        if (
-+            not stat.S_ISDIR(metadata.st_mode)
-+            or metadata.st_file_attributes
-+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
-+        ):
-+            raise PrivateDirectoryError(
-+                "System profile is not a plain directory"
-+            )
-+
-+        _assert_trusted_parent_acl(
-+            profile,
-+            allow_system_owner=True,
++    if (
++        not stat.S_ISREG(metadata.st_mode)
++        or metadata.st_file_attributes
++        & stat.FILE_ATTRIBUTE_REPARSE_POINT
++        or metadata.st_nlink != 1
++    ):
++        raise RegistryAdmissionError(
++            "Registry admission lock is not a plain file"
 +        )
 +
-+        target = profile / ADMISSION_DIRECTORY_NAME
 +
-+        try:
-+            create_private_directory(
-+                profile,
-+                ADMISSION_DIRECTORY_NAME,
-+                allow_system_owner=True,
-+            )
-+        except PrivateDirectoryError:
-+            raise
-+        except OSError as exc:
-+            if (
-+                getattr(exc, "winerror", None)
-+                != ERROR_ALREADY_EXISTS
-+            ):
-+                raise
++@contextmanager
++def _registry_admission(
++    mode: LockMode,
++) -> Iterator[None]:
++    try:
++        directory = (
++            provision_registry_admission_directory()
++        )
 +
-+        return validate_private_directory(target)
++        path = directory / ADMISSION_LOCK_NAME
 +
-+    except PrivateDirectoryError:
++        _validate_lock_file(path)
++
++    except RegistryAdmissionError:
 +        raise
-+    except Exception as exc:
-+        raise PrivateDirectoryError(
-+            "Cannot provision registry admission directory"
++    except OSError as exc:
++        raise RegistryAdmissionError(
++            "Cannot establish registry admission location"
 +        ) from exc
++
++    from contextlib import ExitStack
++
++    with ExitStack() as stack:
++        try:
++            stack.enter_context(
++                acquire_file_lock(path, mode)
++            )
++
++        except LockUnavailableError as exc:
++            raise RegistryAdmissionUnavailableError(
++                "Registry admission conflicts with an active owner"
++            ) from exc
++
++        except OSError as exc:
++            raise RegistryAdmissionError(
++                "Cannot acquire registry admission"
++            ) from exc
++
++        _validate_lock_file(path)
++
++        yield
++
++
++@contextmanager
++def registry_runtime_admission() -> Iterator[None]:
++    """Hold shared admission for a registry consumer's lifetime."""
++    with _registry_admission(LockMode.SHARED):
++        yield
++
++
++@contextmanager
++def registry_migration_admission() -> Iterator[None]:
++    """Hold exclusive admission throughout offline migration."""
++    with _registry_admission(LockMode.EXCLUSIVE):
++        yield
 +
 +
 +__all__ = [
-+    "ADMISSION_DIRECTORY_NAME",
-+    "provision_registry_admission_directory",
++    "ADMISSION_LOCK_NAME",
++    "RegistryAdmissionError",
++    "RegistryAdmissionUnavailableError",
++    "registry_runtime_admission",
++    "registry_migration_admission",
 +]
 +
 ```
 
-### tests/test_registry_admission_directory.py
+### tests/test_registry_admission.py
 
 ```diff
-diff --git a/tests/test_registry_admission_directory.py b/tests/test_registry_admission_directory.py
+diff --git a/tests/test_registry_admission.py b/tests/test_registry_admission.py
 new file mode 100644
-index 0000000..efc794d
+index 0000000..7647b56
 --- /dev/null
-+++ b/tests/test_registry_admission_directory.py
-@@ -0,0 +1,437 @@
++++ b/tests/test_registry_admission.py
+@@ -0,0 +1,343 @@
 +
 +import os
 +
 +import pytest
 +
-+from contextor.core import registry_admission_directory as admission
-+from contextor.core import windows_private_directory as private
++from contextor.core import registry_admission as admission
 +
 +
 +pytestmark = pytest.mark.skipif(
 +    os.name != "nt",
-+    reason="Windows admission directory contract",
++    reason="Windows registry admission contract",
 +)
 +
 +
 +@pytest.fixture
-+def security():
-+    return pytest.importorskip("win32security")
-+
-+
-+@pytest.fixture
-+def profile(tmp_path, monkeypatch, security):
-+    directory = tmp_path / "isolated-profile"
++def directory(tmp_path, monkeypatch):
++    directory = tmp_path / "admission"
 +    directory.mkdir()
-+
-+    user_sid = private._current_token_user_sid()
-+
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            (
-+                f"O:{user_sid}"
-+                "D:P"
-+                f"(A;OICI;FA;;;{user_sid})"
-+                "(A;OICI;FA;;;SY)"
-+                "(A;OICI;FA;;;BA)"
-+            ),
-+            security.SDDL_REVISION_1,
-+        )
-+    )
-+
-+    security.SetNamedSecurityInfo(
-+        str(directory),
-+        security.SE_FILE_OBJECT,
-+        security.DACL_SECURITY_INFORMATION
-+        | security.PROTECTED_DACL_SECURITY_INFORMATION,
-+        None,
-+        None,
-+        descriptor.GetSecurityDescriptorDacl(),
-+        None,
-+    )
-+
-+    private._assert_trusted_parent_acl(directory)
 +
 +    monkeypatch.setattr(
 +        admission,
-+        "current_windows_user_profile",
++        "provision_registry_admission_directory",
 +        lambda: directory,
 +    )
 +
 +    return directory
 +
 +
-+def _read_descriptor(security, path):
-+    return bytes(
-+        security.GetFileSecurity(
-+            str(path),
-+            security.OWNER_SECURITY_INFORMATION
-+            | security.DACL_SECURITY_INFORMATION,
-+        )
++def test_runtime_consumers_can_coexist(directory):
++    with admission.registry_runtime_admission():
++        with admission.registry_runtime_admission():
++            pass
++
++
++def test_runtime_blocks_migration(directory):
++    with admission.registry_runtime_admission():
++        with pytest.raises(
++            admission.RegistryAdmissionUnavailableError
++        ):
++            with admission.registry_migration_admission():
++                pytest.fail("Migration was admitted")
++
++
++def test_migration_blocks_runtime(directory):
++    with admission.registry_migration_admission():
++        with pytest.raises(
++            admission.RegistryAdmissionUnavailableError
++        ):
++            with admission.registry_runtime_admission():
++                pytest.fail("Runtime was admitted")
++
++
++def test_migration_blocks_second_migration(directory):
++    with admission.registry_migration_admission():
++        with pytest.raises(
++            admission.RegistryAdmissionUnavailableError
++        ):
++            with admission.registry_migration_admission():
++                pytest.fail("Second migration was admitted")
++
++
++def test_migration_available_after_runtime_release(directory):
++    with admission.registry_runtime_admission():
++        pass
++
++    with admission.registry_migration_admission():
++        pass
++
++
++def test_runtime_available_after_migration_release(directory):
++    with admission.registry_migration_admission():
++        pass
++
++    with admission.registry_runtime_admission():
++        pass
++
++
++@pytest.mark.parametrize(
++    "factory",
++    [
++        admission.registry_runtime_admission,
++        admission.registry_migration_admission,
++    ],
++)
++def test_body_exception_is_preserved(directory, factory):
++    error = OSError("consumer operation failed")
++
++    with pytest.raises(OSError) as exc_info:
++        with factory():
++            raise error
++
++    assert exc_info.value is error
++
++    with admission.registry_migration_admission():
++        pass
++
++
++def test_body_lock_error_is_not_reclassified(directory):
++    from contextor.core.shared_exclusive_lock import (
++        LockUnavailableError,
 +    )
 +
-+
-+def test_provisions_missing_directory(profile):
-+    expected = (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
-+    )
-+
-+    assert not expected.exists()
-+
-+    result = (
-+        admission.provision_registry_admission_directory()
-+    )
-+
-+    assert result == expected
-+    assert private.validate_private_directory(result) == result
-+
-+
-+def test_reuses_valid_existing_directory(
-+    profile,
-+    security,
-+):
-+    first = (
-+        admission.provision_registry_admission_directory()
-+    )
-+
-+    before = _read_descriptor(security, first)
-+
-+    sentinel = first / "sentinel"
-+    sentinel.write_bytes(b"preserved")
-+
-+    second = (
-+        admission.provision_registry_admission_directory()
-+    )
-+
-+    assert second == first
-+    assert sentinel.read_bytes() == b"preserved"
-+    assert _read_descriptor(security, second) == before
-+
-+
-+def test_rejects_noncanonical_existing_directory(
-+    profile,
-+    security,
-+):
-+    target = (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
-+    )
-+
-+    target.mkdir()
-+
-+    user_sid = private._current_token_user_sid()
-+
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            (
-+                f"O:{user_sid}"
-+                "D:P"
-+                f"(A;OICI;FA;;;{user_sid})"
-+                "(A;OICI;FA;;;SY)"
-+                "(A;OICI;FA;;;BA)"
-+                "(A;;FR;;;WD)"
-+            ),
-+            security.SDDL_REVISION_1,
-+        )
-+    )
-+
-+    security.SetNamedSecurityInfo(
-+        str(target),
-+        security.SE_FILE_OBJECT,
-+        security.DACL_SECURITY_INFORMATION
-+        | security.PROTECTED_DACL_SECURITY_INFORMATION,
-+        None,
-+        None,
-+        descriptor.GetSecurityDescriptorDacl(),
-+        None,
-+    )
-+
-+    before = _read_descriptor(security, target)
-+
-+    with pytest.raises(private.PrivateDirectoryError):
-+        admission.provision_registry_admission_directory()
-+
-+    assert target.is_dir()
-+    assert _read_descriptor(security, target) == before
-+
-+
-+def test_rejects_existing_regular_file(profile):
-+    target = (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
-+    )
-+
-+    target.write_bytes(b"preserved")
-+
-+    with pytest.raises(private.PrivateDirectoryError):
-+        admission.provision_registry_admission_directory()
-+
-+    assert target.is_file()
-+    assert target.read_bytes() == b"preserved"
-+
-+
-+def test_rejects_untrusted_profile(
-+    profile,
-+    security,
-+):
-+    user_sid = private._current_token_user_sid()
-+
-+    descriptor = (
-+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            (
-+                f"O:{user_sid}"
-+                "D:P"
-+                f"(A;OICI;FA;;;{user_sid})"
-+                "(A;OICI;FA;;;SY)"
-+                "(A;OICI;FA;;;BA)"
-+                "(A;;0x00000040;;;WD)"
-+            ),
-+            security.SDDL_REVISION_1,
-+        )
-+    )
-+
-+    security.SetNamedSecurityInfo(
-+        str(profile),
-+        security.SE_FILE_OBJECT,
-+        security.DACL_SECURITY_INFORMATION
-+        | security.PROTECTED_DACL_SECURITY_INFORMATION,
-+        None,
-+        None,
-+        descriptor.GetSecurityDescriptorDacl(),
-+        None,
++    error = LockUnavailableError(
++        "consumer operation failed"
 +    )
 +
 +    with pytest.raises(
-+        private.PrivateDirectoryError,
-+        match="mutation rights",
++        LockUnavailableError
++    ) as exc_info:
++        with admission.registry_runtime_admission():
++            raise error
++
++    assert exc_info.value is error
++
++
++def test_lock_file_is_preserved(directory):
++    path = directory / admission.ADMISSION_LOCK_NAME
++
++    path.write_bytes(b"preserved")
++
++    with admission.registry_runtime_admission():
++        pass
++
++    with admission.registry_migration_admission():
++        pass
++
++    assert path.is_file()
++    assert path.read_bytes() == b"preserved"
++
++
++def test_rejects_directory_at_lock_path(directory):
++    path = directory / admission.ADMISSION_LOCK_NAME
++    path.mkdir()
++
++    with pytest.raises(
++        admission.RegistryAdmissionError,
++        match="not a plain file",
 +    ):
-+        admission.provision_registry_admission_directory()
++        with admission.registry_runtime_admission():
++            pytest.fail("Invalid lock file was accepted")
 +
-+    assert not (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
-+    ).exists()
++    assert path.is_dir()
 +
 +
-+def test_unexpected_creation_failure_is_not_adopted(
-+    profile,
++def test_rejects_hardlinked_lock_file(directory):
++    original = directory / "original"
++    original.write_bytes(b"preserved")
++
++    path = directory / admission.ADMISSION_LOCK_NAME
++
++    os.link(original, path)
++
++    with pytest.raises(
++        admission.RegistryAdmissionError,
++        match="not a plain file",
++    ):
++        with admission.registry_runtime_admission():
++            pytest.fail("Hardlinked lock file was accepted")
++
++    assert original.read_bytes() == b"preserved"
++    assert path.read_bytes() == b"preserved"
++
++
++def test_provisioning_failure_prevents_acquisition(
 +    monkeypatch,
 +):
-+    error = PermissionError("creation denied")
++    error = OSError("Admission directory unavailable")
 +
-+    def fail_creation(*args, **kwargs):
++    def fail_provisioning():
 +        raise error
 +
-+    def unexpected_validation(*args, **kwargs):
++    def unexpected_acquisition(*args, **kwargs):
 +        pytest.fail(
-+            "Validation must not follow unexpected creation failure"
++            "Acquisition followed failed provisioning"
 +        )
 +
 +    monkeypatch.setattr(
 +        admission,
-+        "create_private_directory",
-+        fail_creation,
++        "provision_registry_admission_directory",
++        fail_provisioning,
 +    )
 +
 +    monkeypatch.setattr(
 +        admission,
-+        "validate_private_directory",
-+        unexpected_validation,
++        "acquire_file_lock",
++        unexpected_acquisition,
 +    )
 +
 +    with pytest.raises(
-+        private.PrivateDirectoryError
++        admission.RegistryAdmissionError
 +    ) as exc_info:
-+        admission.provision_registry_admission_directory()
++        with admission.registry_runtime_admission():
++            pytest.fail("Runtime was admitted")
 +
 +    assert exc_info.value.__cause__ is error
 +
 +
-+def test_new_directory_must_pass_validation(
-+    profile,
++def test_environment_does_not_change_lock_selection(
++    directory,
++    monkeypatch,
++    tmp_path,
++):
++    overrides = {
++        "CONTEXTOR_STATE_DIR": tmp_path / "state",
++        "CONTEXTOR_REGISTRY_DIR": tmp_path / "registry",
++        "APPDATA": tmp_path / "appdata",
++        "USERPROFILE": tmp_path / "profile",
++    }
++
++    with admission.registry_runtime_admission():
++        for key, value in overrides.items():
++            monkeypatch.setenv(key, str(value))
++
++        with pytest.raises(
++            admission.RegistryAdmissionUnavailableError
++        ):
++            with admission.registry_migration_admission():
++                pytest.fail("Admission domain was split")
++
++    assert all(
++        not path.exists()
++        for path in overrides.values()
++    )
++
++
++def test_post_acquisition_validation_failure_releases_lock(
++    directory,
 +    monkeypatch,
 +):
-+    error = private.PrivateDirectoryError(
-+        "validation rejected directory"
-+    )
++    original = admission._validate_lock_file
++    calls = []
 +
-+    def fail_validation(path):
-+        assert path.is_dir()
-+        raise error
++    def validate(path):
++        original(path)
++        calls.append(path)
 +
-+    monkeypatch.setattr(
-+        admission,
-+        "validate_private_directory",
-+        fail_validation,
-+    )
++        if len(calls) == 2:
++            raise admission.RegistryAdmissionError(
++                "Post-acquisition validation failed"
++            )
 +
-+    with pytest.raises(
-+        private.PrivateDirectoryError
-+    ) as exc_info:
-+        admission.provision_registry_admission_directory()
-+
-+    assert exc_info.value is error
-+
-+    assert (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
-+    ).is_dir()
-+
-+
-+def test_profile_resolution_failure_has_no_fallback(
-+    monkeypatch,
-+):
-+    from contextor.core.windows_user_profile import (
-+        WindowsUserProfileError,
-+    )
-+
-+    error = WindowsUserProfileError(
-+        "profile unavailable"
-+    )
-+
-+    def fail_profile():
-+        raise error
-+
-+    def unexpected_creation(*args, **kwargs):
-+        pytest.fail(
-+            "Creation must not follow profile resolution failure"
++    with monkeypatch.context() as patch:
++        patch.setattr(
++            admission,
++            "_validate_lock_file",
++            validate,
 +        )
 +
-+    monkeypatch.setattr(
-+        admission,
-+        "current_windows_user_profile",
-+        fail_profile,
-+    )
++        with pytest.raises(
++            admission.RegistryAdmissionError,
++            match="Post-acquisition validation failed",
++        ):
++            with admission.registry_runtime_admission():
++                pytest.fail("Invalid admission was accepted")
 +
-+    monkeypatch.setattr(
-+        admission,
-+        "create_private_directory",
-+        unexpected_creation,
-+    )
++    assert len(calls) == 2
 +
-+    with pytest.raises(
-+        WindowsUserProfileError
-+    ) as exc_info:
-+        admission.provision_registry_admission_directory()
-+
-+    assert exc_info.value is error
++    with admission.registry_migration_admission():
++        pass
 +
 +
-+def _provision_worker(profile, connection):
++def _hold_runtime(directory, connection):
 +    from pathlib import Path
 +
-+    from contextor.core import (
-+        registry_admission_directory as worker_admission,
-+    )
++    from contextor.core import registry_admission as worker
 +
-+    worker_admission.current_windows_user_profile = (
-+        lambda: Path(profile)
++    worker.provision_registry_admission_directory = (
++        lambda: Path(directory)
 +    )
 +
 +    try:
-+        connection.send("ready")
++        with worker.registry_runtime_admission():
++            connection.send("ready")
 +
-+        if not connection.poll(20):
-+            raise TimeoutError(
-+                "Worker start was not signaled"
-+            )
++            if not connection.poll(20):
++                raise TimeoutError(
++                    "Worker release was not signaled"
++                )
 +
-+        if connection.recv() != "start":
-+            raise RuntimeError(
-+                "Invalid worker start signal"
-+            )
-+
-+        result = (
-+            worker_admission
-+            .provision_registry_admission_directory()
-+        )
-+
-+        connection.send(str(result))
-+
++            if connection.recv() != "release":
++                raise RuntimeError(
++                    "Invalid release signal"
++                )
 +    finally:
 +        connection.close()
 +
 +
-+def test_cross_process_provisioning_converges(
-+    profile,
-+):
++def test_cross_process_runtime_blocks_migration(directory):
 +    import multiprocessing
-+    from pathlib import Path
 +
 +    context = multiprocessing.get_context("spawn")
-+    workers = []
++    parent, child = context.Pipe()
 +
-+    expected = (
-+        profile / admission.ADMISSION_DIRECTORY_NAME
++    process = context.Process(
++        target=_hold_runtime,
++        args=(str(directory), child),
 +    )
 +
-+    assert not expected.exists()
++    try:
++        process.start()
++    except BaseException:
++        parent.close()
++        child.close()
++        process.close()
++        raise
++
++    child.close()
 +
 +    try:
-+        for _ in range(2):
-+            parent_connection, child_connection = (
-+                context.Pipe()
-+            )
++        assert parent.poll(20)
++        assert parent.recv() == "ready"
 +
-+            process = context.Process(
-+                target=_provision_worker,
-+                args=(
-+                    str(profile),
-+                    child_connection,
-+                ),
-+            )
++        with admission.registry_runtime_admission():
++            with pytest.raises(
++                admission.RegistryAdmissionUnavailableError
++            ):
++                with admission.registry_migration_admission():
++                    pytest.fail("Migration was admitted")
 +
-+            try:
-+                process.start()
-+            except BaseException:
-+                parent_connection.close()
-+                child_connection.close()
-+                process.close()
-+                raise
++        parent.send("release")
 +
-+            child_connection.close()
++        process.join(timeout=10)
++        assert process.exitcode == 0
 +
-+            workers.append(
-+                (process, parent_connection)
-+            )
-+
-+        for process, connection in workers:
-+            assert connection.poll(20)
-+            assert connection.recv() == "ready"
-+
-+        for process, connection in workers:
-+            connection.send("start")
-+
-+        results = []
-+
-+        for process, connection in workers:
-+            assert connection.poll(20)
-+            results.append(
-+                Path(connection.recv())
-+            )
-+
-+        for process, connection in workers:
-+            process.join(timeout=10)
-+            assert process.exitcode == 0
-+
-+        assert results == [
-+            expected,
-+            expected,
-+        ]
-+
-+        assert private.validate_private_directory(
-+            expected
-+        ) == expected
++        with admission.registry_migration_admission():
++            pass
 +
 +    finally:
-+        for process, connection in workers:
-+            connection.close()
++        parent.close()
 +
-+            process.join(timeout=3)
++        process.join(timeout=3)
 +
-+            if process.is_alive():
-+                process.terminate()
-+                process.join(timeout=5)
++        if process.is_alive():
++            process.terminate()
++            process.join(timeout=5)
 +
-+            if process.is_alive():
-+                process.kill()
-+                process.join(timeout=5)
++        if process.is_alive():
++            process.kill()
++            process.join(timeout=5)
 +
-+            assert not process.is_alive()
-+            process.close()
++        assert not process.is_alive()
++        process.close()
 +
 ```
