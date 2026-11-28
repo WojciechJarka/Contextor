@@ -119,8 +119,16 @@ def _current_token_user_sid() -> str:
         kernel.CloseHandle(token)
 
 
-def _assert_trusted_parent_acl(parent: Path) -> None:
+def _assert_trusted_parent_acl(
+    parent: Path,
+    *,
+    allow_system_owner: bool = False,
+) -> None:
     """Reject parent DACLs allowing unauthorized mutation.
+
+    The parent must be owned by the current user.
+    SYSTEM ownership is accepted only when explicitly
+    enabled by the caller.
 
     This validates the parent object only. It does not
     establish protection of its complete ancestor chain
@@ -154,28 +162,40 @@ def _assert_trusted_parent_acl(parent: Path) -> None:
         _current_token_user_sid()
     )
 
-    trusted = {
-        security.ConvertSidToStringSid(current_user),
-        security.ConvertSidToStringSid(
-            security.CreateWellKnownSid(
-                security.WinLocalSystemSid
-            )
-        ),
-        security.ConvertSidToStringSid(
-            security.CreateWellKnownSid(
-                security.WinBuiltinAdministratorsSid
-            )
-        ),
-    }
-
     current_sid = security.ConvertSidToStringSid(
         current_user
     )
 
-    if security.ConvertSidToStringSid(owner) != current_sid:
-        raise PrivateDirectoryError(
-            "Parent owner is not the current user"
+    system_sid = security.ConvertSidToStringSid(
+        security.CreateWellKnownSid(
+            security.WinLocalSystemSid
         )
+    )
+
+    administrators_sid = security.ConvertSidToStringSid(
+        security.CreateWellKnownSid(
+            security.WinBuiltinAdministratorsSid
+        )
+    )
+
+    trusted = {
+        current_sid,
+        system_sid,
+        administrators_sid,
+    }
+
+    owner_sid = security.ConvertSidToStringSid(owner)
+
+    if owner_sid != current_sid:
+        if not allow_system_owner:
+            raise PrivateDirectoryError(
+                "Parent owner is not the current user"
+            )
+
+        if owner_sid != system_sid:
+            raise PrivateDirectoryError(
+                "Parent owner is neither the current user nor SYSTEM"
+            )
 
     # Only read, traverse and execute permissions
     # are acceptable for untrusted principals.
@@ -219,6 +239,8 @@ def _assert_trusted_parent_acl(parent: Path) -> None:
 def create_private_directory(
     parent: str | Path,
     name: str,
+    *,
+    allow_system_owner: bool = False,
 ) -> Path:
     """
     Create a new directory with a protected Windows DACL.
@@ -226,6 +248,10 @@ def create_private_directory(
     The caller must independently verify that the parent
     and its ancestors are trusted and cannot be replaced
     by an unauthorized principal.
+
+    SYSTEM ownership of the parent is accepted only
+    when explicitly enabled by the caller. All other
+    parent security requirements remain unchanged.
 
     Existing directories are never adopted or modified.
     This function does not authorize registry migration.
@@ -262,7 +288,10 @@ def create_private_directory(
         )
 
     try:
-        _assert_trusted_parent_acl(parent_path)
+        _assert_trusted_parent_acl(
+            parent_path,
+            allow_system_owner=allow_system_owner,
+        )
     except PrivateDirectoryError:
         raise
     except Exception as exc:
