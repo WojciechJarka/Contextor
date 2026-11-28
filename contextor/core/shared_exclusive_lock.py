@@ -111,6 +111,7 @@ def _windows_lock_operation(
             wintypes.HANDLE,
             wintypes.DWORD,
             wintypes.DWORD,
+            wintypes.DWORD,
             ctypes.POINTER(OVERLAPPED),
         ]
         operation.restype = wintypes.BOOL
