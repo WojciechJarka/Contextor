@@ -6,15 +6,39 @@ import os
 from pathlib import Path
 
 
-def _resolve_repository_registry_root() -> Path:
-    """Resolve the configured registry location without admission."""
+def _configured_registry_root() -> Path | None:
+    """Return the configured path without following links."""
 
     configured = os.environ.get(
         "CONTEXTOR_REGISTRY_DIR", ""
     ).strip()
 
-    if configured:
-        return Path(configured).expanduser().resolve()
+    if not configured:
+        return None
+
+    return Path(configured).expanduser()
+
+
+def _registry_root_before_resolution() -> Path:
+    """Preserve path components for migration validation."""
+
+    configured = _configured_registry_root()
+
+    if configured is not None:
+        return configured.absolute()
+
+    installation_root = Path(__file__).absolute().parents[2]
+
+    return installation_root / ".contextor" / "repositories"
+
+
+def _resolve_repository_registry_root() -> Path:
+    """Resolve the configured registry location without admission."""
+
+    configured = _configured_registry_root()
+
+    if configured is not None:
+        return configured.resolve()
 
     installation_root = Path(__file__).resolve().parents[2]
 

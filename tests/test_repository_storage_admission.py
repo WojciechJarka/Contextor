@@ -441,3 +441,86 @@ def test_exclusive_blocks_identity_creation(
 
     finally:
         owner._close_at_exit()
+
+
+def test_migration_path_preserves_parent_components(
+    monkeypatch,
+    tmp_path,
+):
+    configured = (
+        tmp_path
+        / "directory"
+        / ".."
+        / "registry"
+    )
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(configured),
+    )
+
+    migration_path = (
+        repository_storage
+        ._registry_root_before_resolution()
+    )
+
+    runtime_path = (
+        repository_storage
+        ._resolve_repository_registry_root()
+    )
+
+    assert migration_path.is_absolute()
+    assert ".." in migration_path.parts
+    assert runtime_path == configured.resolve()
+    assert ".." not in runtime_path.parts
+
+
+def test_migration_default_preserves_lexical_location(
+    monkeypatch,
+):
+    from pathlib import Path
+
+    monkeypatch.delenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        raising=False,
+    )
+
+    expected = (
+        Path(repository_storage.__file__)
+        .absolute()
+        .parents[2]
+        / ".contextor"
+        / "repositories"
+    )
+
+    assert (
+        repository_storage
+        ._registry_root_before_resolution()
+        == expected
+    )
+
+
+def test_migration_relative_override_becomes_absolute(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.chdir(tmp_path)
+
+    configured = "relative-registry"
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        configured,
+    )
+
+    assert (
+        repository_storage
+        ._registry_root_before_resolution()
+        == tmp_path / configured
+    )
+
+    assert (
+        repository_storage
+        ._resolve_repository_registry_root()
+        == (tmp_path / configured).resolve()
+    )

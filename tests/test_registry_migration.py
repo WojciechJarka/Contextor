@@ -638,3 +638,115 @@ def test_source_inside_admission_is_rejected(
     assert not _routing_file(directory).exists()
     assert _generations(directory) == set()
 
+
+def test_source_symlink_is_rejected_before_publication(
+    migration_domain,
+    monkeypatch,
+    tmp_path,
+):
+    source, directory, _ = migration_domain
+
+    _create_identity(
+        source,
+        tmp_path / "repository",
+    )
+
+    before = _snapshot(source)
+
+    alias = tmp_path / "registry-alias"
+
+    alias.symlink_to(
+        source,
+        target_is_directory=True,
+    )
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(alias),
+    )
+
+    assert alias.resolve() == source.resolve()
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="symbolic link|reparse point",
+    ):
+        migration.migrate_registry_offline()
+
+    assert _snapshot(source) == before
+    assert alias.is_symlink()
+    assert not _routing_file(directory).exists()
+    assert _generations(directory) == set()
+
+
+def test_source_ancestor_symlink_is_rejected(
+    migration_domain,
+    monkeypatch,
+    tmp_path,
+):
+    source, directory, _ = migration_domain
+
+    _create_identity(
+        source,
+        tmp_path / "repository",
+    )
+
+    before = _snapshot(source)
+
+    alias = tmp_path / "parent-alias"
+
+    alias.symlink_to(
+        source.parent,
+        target_is_directory=True,
+    )
+
+    configured = alias / source.name
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(configured),
+    )
+
+    assert configured.resolve() == source.resolve()
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="symbolic link|reparse point",
+    ):
+        migration.migrate_registry_offline()
+
+    assert _snapshot(source) == before
+    assert not _routing_file(directory).exists()
+    assert _generations(directory) == set()
+
+
+def test_source_parent_traversal_is_rejected(
+    migration_domain,
+    monkeypatch,
+):
+    source, directory, _ = migration_domain
+
+    before = _snapshot(source)
+
+    configured = (
+        source
+        / ".."
+        / source.name
+    )
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(configured),
+    )
+
+    assert configured.resolve() == source.resolve()
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="parent traversal",
+    ):
+        migration.migrate_registry_offline()
+
+    assert _snapshot(source) == before
+    assert not _routing_file(directory).exists()
+    assert _generations(directory) == set()

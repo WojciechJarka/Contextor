@@ -28,7 +28,7 @@ from contextor.core.registry_root_inventory import (
     inspect_registry_root_for_migration,
 )
 from contextor.core.repository_storage import (
-    _resolve_repository_registry_root,
+    _registry_root_before_resolution,
 )
 from contextor.core.windows_private_directory import (
     PrivateDirectoryError,
@@ -65,7 +65,7 @@ def migrate_registry_offline() -> Path:
                 )
 
             source = _assert_plain_directory_path(
-                _resolve_repository_registry_root()
+                _registry_root_before_resolution()
             )
 
             _assert_disjoint_roots(
