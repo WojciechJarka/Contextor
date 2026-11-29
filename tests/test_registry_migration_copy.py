@@ -635,3 +635,89 @@ def test_failed_fsync_prevents_success(
     assert exc_info.value.__cause__ is error
     assert _snapshot(source) == before
 
+
+def test_copy_preserves_mixed_full_and_metadata_only_identities(
+    roots,
+    tmp_path,
+):
+    source, destination = roots
+
+    complete = _create_identity(
+        source,
+        tmp_path / "complete",
+    )
+
+    metadata_only = _create_identity(
+        source,
+        tmp_path / "metadata_only",
+    )
+
+    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
+        (metadata_only / name).unlink()
+
+    lock = metadata_only / ".lock"
+    lock.write_bytes(b"")
+
+    before = _snapshot(source)
+    source_inventory = inspect_registry_root_for_migration(
+        source
+    )
+
+    result = copy._copy_registry_payload(
+        source,
+        destination,
+    )
+
+    assert _snapshot(source) == before
+
+    assert registry_root_payload_matches(
+        source_inventory,
+        result,
+    )
+
+    assert len(result.repositories) == len(
+        source_inventory.repositories
+    )
+
+    expected_files = {
+        complete.name: REGISTRY_JSON_FILES,
+        metadata_only.name: {"repo.meta.json"},
+    }
+
+    for repository in result.repositories:
+        names = {
+            evidence.name
+            for evidence in repository.files
+        }
+
+        assert names == expected_files[
+            repository.directory.name
+        ]
+
+        for evidence in repository.files:
+            original = (
+                source
+                / repository.directory.name
+                / evidence.name
+            )
+
+            copied = (
+                destination
+                / repository.directory.name
+                / evidence.name
+            )
+
+            assert copied.read_bytes() == original.read_bytes()
+
+        assert (
+            private.validate_private_directory(
+                repository.directory
+            )
+            == repository.directory
+        )
+
+    assert not (
+        destination / metadata_only.name / ".lock"
+    ).exists()
+
+    assert lock.is_file()
