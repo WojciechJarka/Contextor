@@ -1,421 +1,162 @@
-# P17-F3-I6-I7-I1 — process lifetime admission
+# P17-F3-I6-I7-I2-R2 — isolated integration owner
 
 ## FILES_CHANGED
 
-- `contextor/core/registry_process_admission.py` — nowy process owner zatrzymujący jedno SHARED admission od pierwszego `ensure()` do `atexit`.
-- `tests/test_registry_process_admission.py` — 13 testów ownera, współbieżności wątków, błędów i rzeczywistego OS locka.
-- `walkthrough.md` — raport.
+- `contextor/core/repository_storage.py` — admission przed rozwiązaniem registry root; prywatny resolver.
+- `contextor/core/repository_identity.py` — przekazanie raz ustalonego root do `_find_identity`.
+- `tests/conftest.py` — izolacja zwykłych testów na granicy providera.
+- `tests/test_repository_storage_admission.py` — dziewięć testów integracyjnych z osobnym tymczasowym ownerem i katalogiem admission.
 
 ## TESTS
 
-- `.\.venv\Scripts\python.exe -m pytest -x -q -o faulthandler_timeout=30 tests/test_registry_process_admission.py`: **13 passed in 1.93s**.
-- Wskazany zestaw regresyjny: **122 passed in 21.19s**.
-- **CONTRACT_PROVED:** Konstrukcja ownera nie nabywa admission. Pierwsze `ensure()` nabywa raz; kolejne wywołania oraz osiem jednoczesnych wątków nie powodują następnego nabycia. Nieudane nabycie zachowuje wyjątek i nie jest cache’owane, więc następne wywołanie może ponowić próbę.
-- **CONTRACT_PROVED:** Dwukrotne `_close_at_exit()` zwalnia tylko raz; zamknięty owner odrzuca następne nabycie. Zmiana PID w teście odrzuca użycie odziedziczonego ownera i nie zwalnia locka należącego do procesu macierzystego.
-- **RUNTIME_VERIFIED:** Test z rzeczywistym OS lockiem utrzymał SHARED mimo dwóch `ensure()`; EXCLUSIVE było odrzucone do jawnego zamknięcia ownera, po czym przeszło. Fixture używa izolowanego katalogu, nie profilu produkcyjnego.
+- Publiczna delegacja: `1 passed`.
+- Wcześniej nieizolowany lookup identity: `1 passed`.
+- Nowy moduł: `9 passed`.
+- Wskazany zestaw regresyjny: `131 passed` (Windows, CPython 3.15.2).
+- `git diff --check`: exit 0; wyłącznie ostrzeżenia o przyszłej normalizacji LF/CRLF.
 
-## Kontrola MCP
+## EVIDENCE
 
-- Nowy moduł początkowo nie był w grafie. Celowana `analyze_single_file` zakończyła się sukcesem; chwilowa odpowiedź po analizie miała `workspace_sync=unverified` z ostrzeżeniem o niepotwierdzonym FileState fingerprint.
-- Następne sekwencyjne `get_symbol_implementation` dla `_ProcessRegistryAdmission.ensure`, `_close_at_exit` i `ensure_process_registry_admission` oraz `get_module_context`: `workspace_sync=verified`, `canonical_state=fresh`, rewizja **1632**, `syntax_errors=0`; implementacje i sygnatury zgodne ze źródłem. Graf modułu ma jedną wychodzącą zależność repozytoryjną: `registry_admission`.
-- Import modułu tworzy ownera i rejestruje callback `atexit`, ale nie wywołuje `ensure()` ani nie rozwiązuje root; wynika to z aktualnego kodu, a nie z testu rzeczywistego shutdown.
-
-## Ograniczenia i UNKNOWN
-
-- Testy z mockowanym admission dowodzą kontraktu ownera, a ostatni test rzeczywistego OS locka. Symulacja innego PID nie jest testem rzeczywistego fork. Jawne wywołanie `_close_at_exit()` nie dowodzi wykonania callbacka podczas faktycznego końca interpretera.
-- Brak integracji z `repository_registry_root()`, Desktop, CLI, MCP, LIVE i migratorem. Mechanizm nie stanowi jeszcze globalnej bariery dla obecnych konsumentów. Nie badano innych tokenów ani aktywnej lokalizacji użytkownika.
-
-## VERDICT
-
-**PASS** — wskazany owner process lifetime spełnia lokalny kontrakt i testy. PASS nie obejmuje integracji admission z konsumentami.
+- **CODE_PATH_PROVED:** `repository_registry_root()` wywołuje `_ensure_registry_runtime_admission()` przed `_resolve_repository_registry_root()`; na Windows granica wywołuje rzeczywiste publiczne `ensure_process_registry_admission()`. Test kolejności i test błędu admission przechodzą. Przy błędzie resolver i zapis identity nie są osiągane; test EXCLUSIVE sprawdził brak katalogu registry po odmowie.
+- **CONTRACT_PROVED:** Globalna fixture podmienia tylko granicę w `repository_storage`; nie podmienia publicznego API. Istniejący test `test_public_api_delegates_to_process_owner` przechodzi.
+- **CONTRACT_PROVED:** W nowym module lokalna fixture zastępuje globalną, kieruje provisioner do `tmp_path`, instaluje osobnego `_ProcessRegistryAdmission` i zawsze wywołuje `owner._close_at_exit()`. Dwa testy z własnym ownerem używają własnego tymczasowego katalogu i również zwalniają go w `finally`. Dziewięć testów przechodzi bez produkcyjnego katalogu admission.
+- **CONTRACT_PROVED:** Testy potwierdzają dynamiczny `CONTEXTOR_REGISTRY_DIR`, pojedyncze rozstrzygnięcie root podczas `ensure_repository_identity` i wyłączność admission. Brak zapisu do registry po odmowie EXCLUSIVE potwierdza asercja `not registry_directory.exists()`.
+- **DIRECT_EVIDENCE MCP:** Dla pięciu zmienionych symboli `workspace_sync=verified`, rewizja 1636, składnia `0 errors`; źródło modelu odpowiada bieżącym implementacjom. `get_module_context` pokazuje zależność `repository_storage → registry_process_admission`. `get_symbol_call_context` wskazuje jedynego produkcyjnego callera prywatnego resolvera: `repository_registry_root` (zakres intra-module).
+- **UNKNOWN:** Testy z niezależnymi procesami potomnymi poza wskazanym zestawem nie dziedziczą pytest fixture; nie certyfikowano ich izolacji ani uruchomionego wcześniej backendu. POSIX ścieżka admission nie była weryfikowana runtime w tych testach.
 
 ## FULL_DIFFS
 
-### contextor/core/registry_process_admission.py
-
 ```diff
-diff --git a/contextor/core/registry_process_admission.py b/contextor/core/registry_process_admission.py
+diff --git a/contextor/core/repository_identity.py b/contextor/core/repository_identity.py
+index a069119..c3d8b69 100644
+--- a/contextor/core/repository_identity.py
++++ b/contextor/core/repository_identity.py
+@@ -85,8 +85,13 @@ def _identity_from_meta(
+     )
+ 
+ 
+-def _find_identity(repo_root: Path) -> tuple[RepositoryIdentity, Path] | None:
+-    registry_root = _central_root()
++def _find_identity(
++    repo_root: Path,
++    *,
++    registry_root: Path | None = None,
++) -> tuple[RepositoryIdentity, Path] | None:
++    if registry_root is None:
++        registry_root = _central_root()
+     if not registry_root.is_dir():
+         return None
+     matches = []
+@@ -170,7 +175,10 @@ def ensure_repository_identity(
+                 raise TimeoutError(f"Timed out creating repository identity for {root}")
+             time.sleep(0.02)
+     try:
+-        found = _find_identity(root)
++        found = _find_identity(
++            root,
++            registry_root=registry_root,
++        )
+         if found:
+             return found
+         repo_id = f"ctx_{uuid.uuid4().hex[:8]}"
+diff --git a/contextor/core/repository_storage.py b/contextor/core/repository_storage.py
+index 0f260f4..4d3c112 100644
+--- a/contextor/core/repository_storage.py
++++ b/contextor/core/repository_storage.py
+@@ -6,14 +6,38 @@ import os
+ from pathlib import Path
+ 
+ 
+-def repository_registry_root() -> Path:
+-    """Return the central registry without importing higher-level path logic."""
++def _resolve_repository_registry_root() -> Path:
++    """Resolve the configured registry location without admission."""
++
++    configured = os.environ.get(
++        "CONTEXTOR_REGISTRY_DIR", ""
++    ).strip()
+ 
+-    configured = os.environ.get("CONTEXTOR_REGISTRY_DIR", "").strip()
+     if configured:
+         return Path(configured).expanduser().resolve()
++
+     installation_root = Path(__file__).resolve().parents[2]
++
+     return installation_root / ".contextor" / "repositories"
+ 
+ 
++def _ensure_registry_runtime_admission() -> None:
++    """Establish process admission on supported platforms."""
++
++    if os.name == "nt":
++        from contextor.core.registry_process_admission import (
++            ensure_process_registry_admission,
++        )
++
++        ensure_process_registry_admission()
++
++
++def repository_registry_root() -> Path:
++    """Return the central registry after runtime admission."""
++
++    _ensure_registry_runtime_admission()
++
++    return _resolve_repository_registry_root()
++
++
+ __all__ = ["repository_registry_root"]
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 2da4998..3ca058b 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -53,6 +53,19 @@ def isolate_central_registry(tmp_path, monkeypatch):
+         monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(tmp_path / "registries"))
+ 
+ 
++@pytest.fixture(autouse=True)
++def isolate_registry_process_admission(monkeypatch):
++    """Keep ordinary unit tests outside the real admission domain."""
++
++    from contextor.core import repository_storage
++
++    monkeypatch.setattr(
++        repository_storage,
++        "_ensure_registry_runtime_admission",
++        lambda: None,
++    )
++
++
+ @pytest.fixture
+ def sample_repo(tmp_path):
+     """
+diff --git a/tests/test_repository_storage_admission.py b/tests/test_repository_storage_admission.py
 new file mode 100644
-index 0000000..0b641d4
+index 0000000..0d0f99e
 --- /dev/null
-+++ b/contextor/core/registry_process_admission.py
-@@ -0,0 +1,80 @@
-+
-+"""Retain registry runtime admission for the process lifetime."""
-+
-+from __future__ import annotations
-+
-+import atexit
++++ b/tests/test_repository_storage_admission.py
+@@ -0,0 +1,437 @@
 +import os
-+import threading
-+from contextlib import ExitStack
-+
-+from contextor.core.registry_admission import (
-+    RegistryAdmissionError,
-+    registry_runtime_admission,
-+)
-+
-+
-+class _ProcessRegistryAdmission:
-+    """Own one shared admission context for a process."""
-+
-+    def __init__(self) -> None:
-+        self._owner_pid = os.getpid()
-+        self._guard = threading.Lock()
-+        self._stack: ExitStack | None = None
-+        self._closed = False
-+
-+    def ensure(self) -> None:
-+        if os.getpid() != self._owner_pid:
-+            raise RegistryAdmissionError(
-+                "Inherited registry admission is unsupported"
-+            )
-+
-+        with self._guard:
-+            if self._closed:
-+                raise RegistryAdmissionError(
-+                    "Process registry admission is closed"
-+                )
-+
-+            if self._stack is not None:
-+                return
-+
-+            with ExitStack() as pending:
-+                pending.enter_context(
-+                    registry_runtime_admission()
-+                )
-+
-+                self._stack = pending.pop_all()
-+
-+    def _close_at_exit(self) -> None:
-+        if os.getpid() != self._owner_pid:
-+            return
-+
-+        with self._guard:
-+            if self._closed:
-+                return
-+
-+            self._closed = True
-+
-+            stack = self._stack
-+            self._stack = None
-+
-+        if stack is not None:
-+            stack.close()
-+
-+
-+_process_admission = _ProcessRegistryAdmission()
-+
-+atexit.register(
-+    _process_admission._close_at_exit
-+)
-+
-+
-+def ensure_process_registry_admission() -> None:
-+    """Acquire shared admission once for the current process."""
-+    _process_admission.ensure()
-+
-+
-+__all__ = [
-+    "ensure_process_registry_admission",
-+]
-+
-```
-
-### tests/test_registry_process_admission.py
-
-```diff
-diff --git a/tests/test_registry_process_admission.py b/tests/test_registry_process_admission.py
-new file mode 100644
-index 0000000..683d1f5
---- /dev/null
-+++ b/tests/test_registry_process_admission.py
-@@ -0,0 +1,309 @@
-+
-+import os
-+import threading
-+from concurrent.futures import ThreadPoolExecutor
-+from contextlib import contextmanager
 +
 +import pytest
 +
-+from contextor.core import (
-+    registry_process_admission as process_admission,
-+)
++from contextor.core import repository_storage
++from contextor.core import repository_identity
++from contextor.core import registry_process_admission
 +from contextor.core.registry_admission import (
-+    RegistryAdmissionError,
 +    RegistryAdmissionUnavailableError,
 +)
 +
 +
-+@pytest.fixture
-+def owner():
-+    instance = (
-+        process_admission._ProcessRegistryAdmission()
-+    )
-+
-+    try:
-+        yield instance
-+    finally:
-+        instance._close_at_exit()
-+
-+
-+@pytest.fixture
-+def lifecycle(monkeypatch):
-+    events = []
-+
-+    @contextmanager
-+    def acquire():
-+        events.append("acquired")
-+        try:
-+            yield
-+        finally:
-+            events.append("released")
-+
-+    monkeypatch.setattr(
-+        process_admission,
-+        "registry_runtime_admission",
-+        acquire,
-+    )
-+
-+    return events
-+
-+
-+def test_constructor_does_not_acquire(
-+    owner,
-+    lifecycle,
-+):
-+    assert lifecycle == []
-+
-+
-+def test_first_ensure_retains_admission(
-+    owner,
-+    lifecycle,
-+):
-+    owner.ensure()
-+
-+    assert lifecycle == ["acquired"]
-+
-+
-+def test_repeated_ensure_acquires_only_once(
-+    owner,
-+    lifecycle,
-+):
-+    owner.ensure()
-+    owner.ensure()
-+    owner.ensure()
-+
-+    assert lifecycle == ["acquired"]
-+
-+
-+def test_shutdown_releases_admission_once(
-+    owner,
-+    lifecycle,
-+):
-+    owner.ensure()
-+
-+    owner._close_at_exit()
-+    owner._close_at_exit()
-+
-+    assert lifecycle == [
-+        "acquired",
-+        "released",
-+    ]
-+
-+
-+def test_shutdown_without_acquisition(
-+    owner,
-+    lifecycle,
-+):
-+    owner._close_at_exit()
-+
-+    assert lifecycle == []
-+
-+
-+def test_closed_owner_rejects_acquisition(
-+    owner,
-+    lifecycle,
-+):
-+    owner._close_at_exit()
-+
-+    with pytest.raises(
-+        RegistryAdmissionError,
-+        match="closed",
-+    ):
-+        owner.ensure()
-+
-+    assert lifecycle == []
-+
-+
-+def test_closed_owner_cannot_reacquire(
-+    owner,
-+    lifecycle,
-+):
-+    owner.ensure()
-+    owner._close_at_exit()
-+
-+    with pytest.raises(
-+        RegistryAdmissionError,
-+        match="closed",
-+    ):
-+        owner.ensure()
-+
-+    assert lifecycle == [
-+        "acquired",
-+        "released",
-+    ]
-+
-+
-+def test_failed_acquisition_is_not_cached(
-+    owner,
-+    monkeypatch,
-+):
-+    attempts = []
-+
-+    error = RegistryAdmissionUnavailableError(
-+        "Migration is active"
-+    )
-+
-+    @contextmanager
-+    def acquire():
-+        attempts.append("attempt")
-+
-+        if len(attempts) == 1:
-+            raise error
-+
-+        yield
-+
-+    monkeypatch.setattr(
-+        process_admission,
-+        "registry_runtime_admission",
-+        acquire,
-+    )
-+
-+    with pytest.raises(
-+        RegistryAdmissionUnavailableError
-+    ) as exc_info:
-+        owner.ensure()
-+
-+    assert exc_info.value is error
-+    assert attempts == ["attempt"]
-+
-+    owner.ensure()
-+    owner.ensure()
-+
-+    assert attempts == [
-+        "attempt",
-+        "attempt",
-+    ]
-+
-+
-+def test_concurrent_ensure_acquires_only_once(
-+    owner,
-+    lifecycle,
-+):
-+    workers = 8
-+
-+    barrier = threading.Barrier(
-+        workers
-+    )
-+
-+    def ensure():
-+        barrier.wait(timeout=10)
-+        owner.ensure()
-+
-+    with ThreadPoolExecutor(
-+        max_workers=workers
-+    ) as executor:
-+        futures = [
-+            executor.submit(ensure)
-+            for _ in range(workers)
-+        ]
-+
-+        for future in futures:
-+            future.result(timeout=15)
-+
-+    assert lifecycle == ["acquired"]
-+
-+
-+def test_inherited_owner_rejects_acquisition(
-+    owner,
-+    lifecycle,
-+    monkeypatch,
-+):
-+    original_pid = os.getpid()
-+
-+    with monkeypatch.context() as patch:
-+        patch.setattr(
-+            process_admission.os,
-+            "getpid",
-+            lambda: original_pid + 1,
-+        )
-+
-+        with pytest.raises(
-+            RegistryAdmissionError,
-+            match="Inherited",
-+        ):
-+            owner.ensure()
-+
-+    assert lifecycle == []
-+
-+
-+def test_inherited_shutdown_does_not_release(
-+    owner,
-+    lifecycle,
-+    monkeypatch,
-+):
-+    owner.ensure()
-+
-+    original_pid = os.getpid()
-+
-+    with monkeypatch.context() as patch:
-+        patch.setattr(
-+            process_admission.os,
-+            "getpid",
-+            lambda: original_pid + 1,
-+        )
-+
-+        owner._close_at_exit()
-+
-+    assert lifecycle == ["acquired"]
-+
-+    owner._close_at_exit()
-+
-+    assert lifecycle == [
-+        "acquired",
-+        "released",
-+    ]
-+
-+
-+def test_public_api_delegates_to_process_owner(
-+    owner,
-+    lifecycle,
-+    monkeypatch,
-+):
-+    monkeypatch.setattr(
-+        process_admission,
-+        "_process_admission",
-+        owner,
-+    )
-+
-+    process_admission.ensure_process_registry_admission()
-+    process_admission.ensure_process_registry_admission()
-+
-+    assert lifecycle == ["acquired"]
-+
-+
-+@pytest.mark.skipif(
-+    os.name != "nt",
-+    reason="Requires native Windows registry admission",
-+)
-+def test_real_admission_retained_until_shutdown(
-+    owner,
++@pytest.fixture(autouse=True)
++def isolate_registry_process_admission(
 +    tmp_path,
 +    monkeypatch,
 +):
++    """Exercise admission with an isolated process owner."""
++
 +    from contextor.core import registry_admission
 +
-+    directory = tmp_path / "admission"
++    directory = tmp_path / "isolated-provider-admission"
 +    directory.mkdir()
 +
 +    monkeypatch.setattr(
@@ -424,20 +165,415 @@ index 0000000..683d1f5
 +        lambda: directory,
 +    )
 +
-+    owner.ensure()
-+    owner.ensure()
++    owner = (
++        registry_process_admission
++        ._ProcessRegistryAdmission()
++    )
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "_process_admission",
++        owner,
++    )
++
++    try:
++        yield
++    finally:
++        owner._close_at_exit()
++
++
++_WINDOWS_ONLY = pytest.mark.skipif(
++    os.name != "nt",
++    reason="Requires Windows admission integration",
++)
++
++
++@_WINDOWS_ONLY
++def test_provider_acquires_before_resolution(
++    monkeypatch,
++    tmp_path,
++):
++    events = []
++    expected = tmp_path / "registry"
++
++    def ensure():
++        events.append("admission")
++
++    def resolve():
++        events.append("resolve")
++        return expected
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "ensure_process_registry_admission",
++        ensure,
++    )
++
++    monkeypatch.setattr(
++        repository_storage,
++        "_resolve_repository_registry_root",
++        resolve,
++    )
++
++    assert (
++        repository_storage.repository_registry_root()
++        == expected
++    )
++
++    assert events == [
++        "admission",
++        "resolve",
++    ]
++
++
++@_WINDOWS_ONLY
++def test_failed_admission_prevents_resolution(
++    monkeypatch,
++):
++    error = RegistryAdmissionUnavailableError(
++        "Migration is active"
++    )
++
++    def ensure():
++        raise error
++
++    def unexpected_resolution():
++        pytest.fail(
++            "Root resolved after admission failure"
++        )
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "ensure_process_registry_admission",
++        ensure,
++    )
++
++    monkeypatch.setattr(
++        repository_storage,
++        "_resolve_repository_registry_root",
++        unexpected_resolution,
++    )
 +
 +    with pytest.raises(
 +        RegistryAdmissionUnavailableError
-+    ):
-+        with registry_admission.registry_migration_admission():
-+            pytest.fail(
-+                "Migration admitted during runtime ownership"
-+            )
++    ) as exc_info:
++        repository_storage.repository_registry_root()
 +
-+    owner._close_at_exit()
++    assert exc_info.value is error
++
++
++def test_private_resolver_does_not_acquire_admission(
++    monkeypatch,
++    tmp_path,
++):
++    expected = tmp_path / "registry"
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(expected),
++    )
++
++    def unexpected_admission():
++        pytest.fail(
++            "Location-only resolution acquired admission"
++        )
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "ensure_process_registry_admission",
++        unexpected_admission,
++    )
++
++    assert (
++        repository_storage
++        ._resolve_repository_registry_root()
++        == expected.resolve()
++    )
++
++    assert not expected.exists()
++
++
++def test_provider_preserves_dynamic_configuration(
++    monkeypatch,
++    tmp_path,
++):
++    first = tmp_path / "first"
++    second = tmp_path / "second"
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(first),
++    )
++
++    assert (
++        repository_storage.repository_registry_root()
++        == first.resolve()
++    )
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(second),
++    )
++
++    assert (
++        repository_storage.repository_registry_root()
++        == second.resolve()
++    )
++
++    assert not first.exists()
++    assert not second.exists()
++
++
++def test_resolver_preserves_default_location(
++    monkeypatch,
++):
++    from pathlib import Path
++
++    monkeypatch.delenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        raising=False,
++    )
++
++    expected = (
++        Path(repository_storage.__file__)
++        .resolve()
++        .parents[2]
++        / ".contextor"
++        / "repositories"
++    )
++
++    assert (
++        repository_storage
++        ._resolve_repository_registry_root()
++        == expected
++    )
++
++
++def test_identity_creation_resolves_root_once(
++    monkeypatch,
++    tmp_path,
++):
++    repo = tmp_path / "repository"
++    repo.mkdir()
++
++    first = tmp_path / "first"
++    second = tmp_path / "second"
++
++    calls = []
++
++    def resolve():
++        calls.append("resolve")
++
++        if len(calls) == 1:
++            return first
++
++        return second
++
++    monkeypatch.setattr(
++        repository_identity,
++        "_central_root",
++        resolve,
++    )
++
++    identity, directory = (
++        repository_identity.ensure_repository_identity(
++            repo
++        )
++    )
++
++    assert calls == ["resolve"]
++    assert directory.parent == first
++    assert (directory / "repo.meta.json").is_file()
++    assert identity.root_path == str(repo.resolve())
++    assert not second.exists()
++
++
++def test_existing_identity_lookup_uses_selected_root(
++    monkeypatch,
++    tmp_path,
++):
++    repo = tmp_path / "repository"
++    repo.mkdir()
++
++    first = tmp_path / "first"
++    second = tmp_path / "second"
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(first),
++    )
++
++    original_identity, original_directory = (
++        repository_identity.ensure_repository_identity(
++            repo
++        )
++    )
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(second),
++    )
++
++    other_identity, other_directory = (
++        repository_identity.ensure_repository_identity(
++            repo
++        )
++    )
++
++    assert original_identity != other_identity
++    assert original_directory != other_directory
++
++    calls = []
++
++    def resolve():
++        calls.append("resolve")
++
++        if len(calls) == 1:
++            return first
++
++        return second
++
++    monkeypatch.setattr(
++        repository_identity,
++        "_central_root",
++        resolve,
++    )
++
++    identity, directory = (
++        repository_identity.ensure_repository_identity(
++            repo
++        )
++    )
++
++    assert calls == ["resolve"]
++    assert identity == original_identity
++    assert directory == original_directory
++
++
++@_WINDOWS_ONLY
++def test_real_process_owner_protects_provider(
++    monkeypatch,
++    tmp_path,
++):
++    from contextor.core import registry_admission
++
++    admission_directory = tmp_path / "admission"
++    admission_directory.mkdir()
++
++    registry_directory = tmp_path / "registry"
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(registry_directory),
++    )
++
++    monkeypatch.setattr(
++        registry_admission,
++        "provision_registry_admission_directory",
++        lambda: admission_directory,
++    )
++
++    owner = (
++        registry_process_admission
++        ._ProcessRegistryAdmission()
++    )
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "ensure_process_registry_admission",
++        owner.ensure,
++    )
++
++    try:
++        assert (
++            repository_storage.repository_registry_root()
++            == registry_directory.resolve()
++        )
++
++        with pytest.raises(
++            RegistryAdmissionUnavailableError
++        ):
++            with registry_admission.registry_migration_admission():
++                pytest.fail(
++                    "Migration admitted during runtime"
++                )
++
++        assert (
++            repository_storage.repository_registry_root()
++            == registry_directory.resolve()
++        )
++
++        assert not registry_directory.exists()
++
++    finally:
++        owner._close_at_exit()
 +
 +    with registry_admission.registry_migration_admission():
 +        pass
 +
++
++@_WINDOWS_ONLY
++def test_exclusive_blocks_identity_creation(
++    monkeypatch,
++    tmp_path,
++):
++    from contextor.core import registry_admission
++
++    admission_directory = tmp_path / "admission"
++    admission_directory.mkdir()
++
++    registry_directory = tmp_path / "registry"
++
++    repo = tmp_path / "repository"
++    repo.mkdir()
++
++    monkeypatch.setenv(
++        "CONTEXTOR_REGISTRY_DIR",
++        str(registry_directory),
++    )
++
++    monkeypatch.setattr(
++        registry_admission,
++        "provision_registry_admission_directory",
++        lambda: admission_directory,
++    )
++
++    owner = (
++        registry_process_admission
++        ._ProcessRegistryAdmission()
++    )
++
++    monkeypatch.setattr(
++        registry_process_admission,
++        "ensure_process_registry_admission",
++        owner.ensure,
++    )
++
++    try:
++        with registry_admission.registry_migration_admission():
++            with pytest.raises(
++                RegistryAdmissionUnavailableError
++            ):
++                repository_identity.ensure_repository_identity(
++                    repo
++                )
++
++            assert not registry_directory.exists()
++
++        identity, directory = (
++            repository_identity.ensure_repository_identity(
++                repo
++            )
++        )
++
++        assert identity.root_path == str(repo.resolve())
++        assert directory.parent == registry_directory
++        assert (directory / "repo.meta.json").is_file()
++
++    finally:
++        owner._close_at_exit()
 ```
+
+## VERDICT
+
+**PASS** — zakres I7-I2-R2 zrealizowany i zweryfikowany wskazanymi testami oraz celowaną kontrolą MCP. PASS dotyczy tego patcha, nie restartu ani adopcji kodu przez aktywny backend.

@@ -85,8 +85,13 @@ def _identity_from_meta(
     )
 
 
-def _find_identity(repo_root: Path) -> tuple[RepositoryIdentity, Path] | None:
-    registry_root = _central_root()
+def _find_identity(
+    repo_root: Path,
+    *,
+    registry_root: Path | None = None,
+) -> tuple[RepositoryIdentity, Path] | None:
+    if registry_root is None:
+        registry_root = _central_root()
     if not registry_root.is_dir():
         return None
     matches = []
@@ -170,7 +175,10 @@ def ensure_repository_identity(
                 raise TimeoutError(f"Timed out creating repository identity for {root}")
             time.sleep(0.02)
     try:
-        found = _find_identity(root)
+        found = _find_identity(
+            root,
+            registry_root=registry_root,
+        )
         if found:
             return found
         repo_id = f"ctx_{uuid.uuid4().hex[:8]}"

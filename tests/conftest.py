@@ -53,6 +53,19 @@ def isolate_central_registry(tmp_path, monkeypatch):
         monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(tmp_path / "registries"))
 
 
+@pytest.fixture(autouse=True)
+def isolate_registry_process_admission(monkeypatch):
+    """Keep ordinary unit tests outside the real admission domain."""
+
+    from contextor.core import repository_storage
+
+    monkeypatch.setattr(
+        repository_storage,
+        "_ensure_registry_runtime_admission",
+        lambda: None,
+    )
+
+
 @pytest.fixture
 def sample_repo(tmp_path):
     """
