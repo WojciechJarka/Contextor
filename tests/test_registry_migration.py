@@ -202,7 +202,9 @@ def test_migration_preserves_payload_and_identity(
     before = _snapshot(source)
 
     destination = (
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
     )
 
     assert _snapshot(source) == before
@@ -245,7 +247,9 @@ def test_matching_override_is_accepted(
     monkeypatch,
 ):
     destination = (
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
     )
 
     monkeypatch.setenv(
@@ -265,7 +269,9 @@ def test_stale_override_is_rejected(
     source, directory, _ = migration_domain
 
     destination = (
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
     )
 
     assert destination != source
@@ -312,7 +318,9 @@ def test_runtime_blocks_migration(
     with pytest.raises(
         RegistryAdmissionUnavailableError
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert not _routing_file(directory).exists()
     assert _generations(directory) == set()
@@ -346,7 +354,9 @@ def test_existing_routing_blocks_second_migration(
     source, directory, _ = migration_domain
 
     destination = (
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
     )
 
     before = _routing_file(directory).read_bytes()
@@ -356,7 +366,9 @@ def test_existing_routing_blocks_second_migration(
         RegistryMigrationError,
         match="already published",
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert (
         _routing_file(directory).read_bytes()
@@ -380,7 +392,9 @@ def test_invalid_source_prevents_generation_creation(
     marker.write_bytes(b"preserved")
 
     with pytest.raises(RegistryMigrationError):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert marker.read_bytes() == b"preserved"
     assert not _routing_file(directory).exists()
@@ -402,7 +416,9 @@ def test_missing_source_prevents_generation_creation(
     )
 
     with pytest.raises(RegistryMigrationError):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert not missing.exists()
     assert not _routing_file(directory).exists()
@@ -443,7 +459,9 @@ def test_copy_failure_preserves_routing_and_source(
     with pytest.raises(
         RegistryMigrationError
     ) as exc_info:
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert exc_info.value is error
     assert _snapshot(source) == before
@@ -489,7 +507,9 @@ def test_publication_failure_allows_fresh_retry(
         with pytest.raises(
             RegistryMigrationError
         ) as exc_info:
-            migration.migrate_registry_offline()
+            migration.migrate_registry_offline(
+                accept_unverified_legacy_payload=True,
+            )
 
         assert exc_info.value is error
 
@@ -506,7 +526,9 @@ def test_publication_failure_allows_fresh_retry(
     assert len(previous) == 1
 
     destination = (
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
     )
 
     current = _generations(directory)
@@ -576,7 +598,9 @@ def test_exclusive_is_held_during_copy_and_publication(
         checked_publish,
     )
 
-    migration.migrate_registry_offline()
+    migration.migrate_registry_offline(
+        accept_unverified_legacy_payload=True,
+    )
 
     assert events == [
         "copy",
@@ -632,7 +656,9 @@ def test_source_inside_admission_is_rejected(
         RegistryMigrationError,
         match="roots overlap",
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert nested.is_dir()
     assert not _routing_file(directory).exists()
@@ -671,7 +697,9 @@ def test_source_symlink_is_rejected_before_publication(
         RegistryMigrationError,
         match="symbolic link|reparse point",
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert _snapshot(source) == before
     assert alias.is_symlink()
@@ -713,7 +741,9 @@ def test_source_ancestor_symlink_is_rejected(
         RegistryMigrationError,
         match="symbolic link|reparse point",
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert _snapshot(source) == before
     assert not _routing_file(directory).exists()
@@ -745,8 +775,131 @@ def test_source_parent_traversal_is_rejected(
         RegistryMigrationError,
         match="parent traversal",
     ):
-        migration.migrate_registry_offline()
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
 
     assert _snapshot(source) == before
     assert not _routing_file(directory).exists()
     assert _generations(directory) == set()
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"accept_unverified_legacy_payload": False},
+        {"accept_unverified_legacy_payload": None},
+        {"accept_unverified_legacy_payload": 1},
+        {"accept_unverified_legacy_payload": "true"},
+    ],
+)
+def test_unverified_legacy_payload_requires_explicit_acceptance(
+    migration_domain,
+    tmp_path,
+    monkeypatch,
+    kwargs,
+):
+    source, directory, _ = migration_domain
+
+    _create_identity(
+        source,
+        tmp_path / "repository",
+    )
+
+    before = _snapshot(source)
+    admission_before = set(directory.iterdir())
+
+    def unexpected_admission():
+        pytest.fail(
+            "Migration admission reached without explicit acceptance"
+        )
+
+    monkeypatch.setattr(
+        registry_admission,
+        "registry_migration_admission",
+        unexpected_admission,
+    )
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="Historical registry authenticity is unverified",
+    ):
+        migration.migrate_registry_offline(**kwargs)
+
+    assert _snapshot(source) == before
+    assert set(directory.iterdir()) == admission_before
+    assert not _routing_file(directory).exists()
+    assert _generations(directory) == set()
+
+
+def test_explicit_legacy_acceptance_preserves_existing_payload(
+    migration_domain,
+    tmp_path,
+):
+    source, directory, _ = migration_domain
+
+    original, repo_id = _create_identity(
+        source,
+        tmp_path / "repository",
+    )
+
+    before = _snapshot(source)
+
+    destination = migration.migrate_registry_offline(
+        accept_unverified_legacy_payload=True,
+    )
+
+    assert _snapshot(source) == before
+    assert _snapshot(destination) == before
+
+    assert (
+        routing._read_published_registry_root(directory)
+        == destination
+    )
+
+    copied_metadata = json.loads(
+        (
+            destination
+            / original.name
+            / "repo.meta.json"
+        ).read_bytes()
+    )
+
+    assert copied_metadata["repo_id"] == repo_id
+
+
+def test_legacy_acceptance_is_not_persisted_after_failure(
+    migration_domain,
+    monkeypatch,
+):
+    source, directory, _ = migration_domain
+
+    marker = source / "unexpected"
+    marker.write_bytes(b"preserved")
+
+    with pytest.raises(RegistryMigrationError):
+        migration.migrate_registry_offline(
+            accept_unverified_legacy_payload=True,
+        )
+
+    assert not _routing_file(directory).exists()
+    assert _generations(directory) == set()
+
+    def unexpected_admission():
+        pytest.fail(
+            "Previous acceptance was reused implicitly"
+        )
+
+    monkeypatch.setattr(
+        registry_admission,
+        "registry_migration_admission",
+        unexpected_admission,
+    )
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="Historical registry authenticity is unverified",
+    ):
+        migration.migrate_registry_offline()
+
+    assert marker.read_bytes() == b"preserved"
+    assert not _routing_file(directory).exists()

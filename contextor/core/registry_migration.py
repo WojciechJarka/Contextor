@@ -35,8 +35,17 @@ from contextor.core.windows_private_directory import (
 )
 
 
-def migrate_registry_offline() -> Path:
+def migrate_registry_offline(
+    *,
+    accept_unverified_legacy_payload: bool = False,
+) -> Path:
     """Migrate the configured registry and publish its new location.
+
+    Requires explicit acceptance of legacy payload whose historical
+    authenticity cannot be established by this migration.
+
+    Acceptance is an operator decision, not an authentication
+    or integrity attestation of historical source data.
 
     Requires all participating runtime processes to release their
     shared admission before migration can begin.
@@ -47,6 +56,12 @@ def migrate_registry_offline() -> Path:
     if os.name != "nt":
         raise RegistryMigrationError(
             "Offline registry migration requires Windows"
+        )
+
+    if accept_unverified_legacy_payload is not True:
+        raise RegistryMigrationError(
+            "Historical registry authenticity is unverified; "
+            "explicit legacy payload acceptance is required"
         )
 
     with registry_admission.registry_migration_admission():

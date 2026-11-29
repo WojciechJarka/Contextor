@@ -118,23 +118,99 @@ def test_startup_preserves_repo_id_cache_when_registry_is_empty(
     )
 
 
-def test_startup_cleanup_removes_only_pytest_cache_directories(tmp_path, monkeypatch):
+def test_startup_preserves_cache_without_deletion_authority(
+    tmp_path, monkeypatch
+):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(cache_root))
-    test_cache = cache_root / "test_symbol_lookup0-0123456789abcdef"
-    real_cache = cache_root / "Spiral-Prophet_Repo-0123456789abcdef"
-    for directory in (test_cache, real_cache):
-        directory.mkdir(parents=True)
-        (directory / "marker.txt").write_text("cache", encoding="utf-8")
+
+    monkeypatch.setenv(
+        "CONTEXTOR_CACHE_DIR",
+        str(cache_root),
+    )
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(tmp_path / "registry"),
+    )
+
+    repo = tmp_path / "test_repo"
+    repo.mkdir()
+
+    registry = PersistentIdentityRegistry(str(repo))
+
+    legacy = legacy_repo_cache_dir(repo)
+    legacy.mkdir(parents=True)
+
+    legacy_marker = legacy / "important.json"
+    legacy_marker.write_bytes(b"preserve")
+
+    current = (
+        cache_root
+        / "repositories"
+        / registry.repo_id
+    )
+    current.mkdir(parents=True)
+
+    # Metadata existence is not proof of a valid
+    # committed generation.
+    (current / "engine_state.meta.json").write_bytes(
+        b"{}"
+    )
+
+    current_marker = current / "important.json"
+    current_marker.write_bytes(b"preserve")
 
     result = prune_startup_caches()
 
-    assert result["test_cache_entries"] == {
-        "removed": [test_cache.name],
+    assert result == {
+        "orphaned_repository_caches": {
+            "removed": [],
+            "errors": [],
+        },
+        "superseded_legacy_repo_caches": {
+            "removed": [],
+            "errors": [],
+        },
+        "test_cache_entries": {
+            "removed": [],
+            "errors": [],
+        },
+    }
+
+    assert legacy_marker.read_bytes() == b"preserve"
+    assert current_marker.read_bytes() == b"preserve"
+
+
+def test_startup_does_not_invoke_unsafe_cleanup(
+    monkeypatch,
+):
+    from contextor.core import paths
+
+    def unexpected_cleanup():
+        pytest.fail(
+            "Unsafe destructive cleanup invoked at startup"
+        )
+
+    monkeypatch.setattr(
+        paths,
+        "prune_superseded_legacy_repo_caches",
+        unexpected_cleanup,
+    )
+    monkeypatch.setattr(
+        paths,
+        "prune_test_cache_entries",
+        unexpected_cleanup,
+    )
+
+    result = paths.prune_startup_caches()
+
+    assert result["superseded_legacy_repo_caches"] == {
+        "removed": [],
         "errors": [],
     }
-    assert not test_cache.exists()
-    assert real_cache.is_dir()
+    assert result["test_cache_entries"] == {
+        "removed": [],
+        "errors": [],
+    }
 
 
 def test_superseded_legacy_cache_requires_matching_registry_and_snapshot(

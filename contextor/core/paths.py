@@ -278,12 +278,20 @@ def prune_superseded_legacy_repo_caches() -> dict[str, list[str]]:
 
 
 def prune_startup_caches() -> dict[str, dict[str, list[str]]]:
-    """Run the safe cache cleanup policy used when desktop Contextor starts."""
+    """Run startup cleanup without deleting unverified cache data.
+
+    Neither a missing registry identity, the presence of a
+    snapshot metadata file, nor a test-like directory name
+    establishes that a cache directory may be deleted.
+    """
+    empty_result = lambda: {"removed": [], "errors": []}
 
     return {
-        "orphaned_repository_caches": prune_orphaned_repository_caches(),
-        "superseded_legacy_repo_caches": prune_superseded_legacy_repo_caches(),
-        "test_cache_entries": prune_test_cache_entries(),
+        "orphaned_repository_caches": (
+            prune_orphaned_repository_caches()
+        ),
+        "superseded_legacy_repo_caches": empty_result(),
+        "test_cache_entries": empty_result(),
     }
 
 
