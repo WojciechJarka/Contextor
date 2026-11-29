@@ -15,8 +15,6 @@ Rules enforced here:
 
 import hashlib
 import os
-import re
-import shutil
 from pathlib import Path
 
 # ==========================================================
@@ -217,64 +215,23 @@ def prune_orphaned_repository_caches() -> dict[str, list[str]]:
     return {"removed": [], "errors": []}
 
 
-_TEST_CACHE_DIRECTORY = re.compile(
-    r"^(?:test_.+|test_repo|repo|RealMcpLiveTest|TestRepoLive)-[0-9a-f]{16}$",
-    re.IGNORECASE,
-)
-
-
 def prune_test_cache_entries() -> dict[str, list[str]]:
-    """Remove legacy cache directories created by pytest temporary repositories."""
+    """Preserve caches regardless of repository name.
 
-    cache_root = app_cache_dir()
-    result = {"removed": [], "errors": []}
-    if not cache_root.is_dir():
-        return result
-    resolved_root = cache_root.resolve()
-    for candidate in cache_root.iterdir():
-        if not candidate.is_dir() or not _TEST_CACHE_DIRECTORY.fullmatch(candidate.name):
-            continue
-        resolved_candidate = candidate.resolve()
-        if resolved_candidate.parent != resolved_root:
-            result["errors"].append(f"unsafe cache path: {resolved_candidate}")
-            continue
-        try:
-            shutil.rmtree(resolved_candidate)
-            result["removed"].append(candidate.name)
-        except OSError as exc:
-            result["errors"].append(f"{candidate.name}: {exc}")
-    return result
+    A test-like directory name is not evidence that the
+    directory belongs to a disposable test fixture.
+    """
+    return {"removed": [], "errors": []}
 
 
 def prune_superseded_legacy_repo_caches() -> dict[str, list[str]]:
-    """Remove path-keyed caches only after the same registered root has a snapshot by ID."""
+    """Preserve legacy caches without verified deletion authority.
 
-    from contextor.core.repository_identity import registered_repository_identities
-
-    cache_root = app_cache_dir()
-    result = {"removed": [], "errors": []}
-    if not cache_root.is_dir():
-        return result
-    resolved_root = cache_root.resolve()
-    for identity in registered_repository_identities():
-        legacy = legacy_repo_cache_dir(identity.root_path)
-        current = cache_root / "repositories" / identity.repo_id
-        if not legacy.is_dir() or legacy == current:
-            continue
-        # A modern cache directory alone is not proof of a completed handoff.
-        # Keep the legacy parse cache until a complete revisioned snapshot exists.
-        if not (current / "engine_state.meta.json").is_file():
-            continue
-        resolved_legacy = legacy.resolve()
-        if resolved_legacy.parent != resolved_root:
-            result["errors"].append(f"unsafe cache path: {resolved_legacy}")
-            continue
-        try:
-            shutil.rmtree(resolved_legacy)
-            result["removed"].append(legacy.name)
-        except OSError as exc:
-            result["errors"].append(f"{legacy.name}: {exc}")
-    return result
+    The existence of engine_state.meta.json does not establish
+    that a complete, usable committed generation supersedes
+    the legacy cache.
+    """
+    return {"removed": [], "errors": []}
 
 
 def prune_startup_caches() -> dict[str, dict[str, list[str]]]:

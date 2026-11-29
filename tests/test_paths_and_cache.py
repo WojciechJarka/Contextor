@@ -213,33 +213,60 @@ def test_startup_does_not_invoke_unsafe_cleanup(
     }
 
 
-def test_superseded_legacy_cache_requires_matching_registry_and_snapshot(
+def test_legacy_cache_is_preserved_without_verified_handoff(
     tmp_path, monkeypatch
 ):
     cache_root = tmp_path / "cache"
-    monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(cache_root))
-    migrated_repo = tmp_path / "migrated"
-    incomplete_repo = tmp_path / "incomplete"
-    unknown_repo = tmp_path / "unknown"
-    for repo in (migrated_repo, incomplete_repo, unknown_repo):
-        repo.mkdir()
-    migrated = PersistentIdentityRegistry(str(migrated_repo))
-    incomplete = PersistentIdentityRegistry(str(incomplete_repo))
-    migrated_legacy = legacy_repo_cache_dir(migrated_repo)
-    incomplete_legacy = legacy_repo_cache_dir(incomplete_repo)
-    unknown_legacy = legacy_repo_cache_dir(unknown_repo)
-    for directory in (migrated_legacy, incomplete_legacy, unknown_legacy):
-        directory.mkdir(parents=True)
-    current = cache_root / "repositories" / migrated.repo_id
+    monkeypatch.setenv(
+        "CONTEXTOR_CACHE_DIR",
+        str(cache_root),
+    )
+
+    repo = tmp_path / "repository"
+    repo.mkdir()
+
+    registry = PersistentIdentityRegistry(str(repo))
+
+    legacy = legacy_repo_cache_dir(repo)
+    legacy.mkdir(parents=True)
+    marker = legacy / "important.json"
+    marker.write_bytes(b"preserve")
+
+    current = cache_root / "repositories" / registry.repo_id
     current.mkdir(parents=True)
-    (current / "engine_state.meta.json").write_text("{}", encoding="utf-8")
+
+    (current / "engine_state.meta.json").write_bytes(b"{}")
 
     result = prune_superseded_legacy_repo_caches()
 
-    assert result == {"removed": [migrated_legacy.name], "errors": []}
-    assert not migrated_legacy.exists()
-    assert incomplete_legacy.is_dir()
-    assert unknown_legacy.is_dir()
+    assert result == {"removed": [], "errors": []}
+    assert marker.read_bytes() == b"preserve"
+
+
+def test_direct_test_cache_cleanup_preserves_real_repositories(
+    tmp_path, monkeypatch
+):
+    from contextor.core.paths import prune_test_cache_entries
+
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv(
+        "CONTEXTOR_CACHE_DIR",
+        str(cache_root),
+    )
+
+    repo = tmp_path / "test_repo"
+    repo.mkdir()
+
+    legacy = legacy_repo_cache_dir(repo)
+    legacy.mkdir(parents=True)
+
+    marker = legacy / "important.json"
+    marker.write_bytes(b"preserve")
+
+    result = prune_test_cache_entries()
+
+    assert result == {"removed": [], "errors": []}
+    assert marker.read_bytes() == b"preserve"
 
 
 def test_cache_roundtrip(tmp_path, monkeypatch):
