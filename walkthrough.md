@@ -1,211 +1,171 @@
-# P17-F3-I6-I8-I2 — verified registry payload copy
+# P17-F3-I6-I8-I3-I1 — durable registry routing
 
 ## FILES_CHANGED
 
-- `contextor/core/registry_migration_copy.py` — prywatny, odczytowo weryfikowany kopiujący mechanizm payloadu.
-- `tests/test_registry_migration_copy.py` — 15 izolowanych testów Windows.
+- `contextor/core/registry_migration_routing.py` — prywatny odczyt i jednorazowa publikacja rekordu routingu.
+- `tests/test_registry_migration_routing.py` — 24 izolowane testy Windows.
 
 ## TESTS
 
-- Nowy moduł: **15 passed**.
-- Kopiowanie i oba inventory: **42 passed**.
-- Wskazany zestaw regresyjny: **173 passed** (Windows, CPython z lokalnego `.venv`).
+- Nowy moduł: **24 passed**.
+- Migracja i inventory: **66 passed**.
+- Wskazany zestaw regresyjny: **197 passed** (Windows, CPython z lokalnego `.venv`).
 
 ## EVIDENCE
 
-- **CODE_PATH_PROVED:** Kopiowane są wyłącznie pliki z `RegistryFileEvidence`; odczyt weryfikuje długość i SHA-256 przed zapisem, zapis używa `xb`, kontroluje liczbę bajtów, flush i `fsync`. Test potwierdza identyczność bajtową ośmiu JSON dla dwóch identity oraz niezmienność źródła.
-- **CONTRACT_PROVED:** `repo_id` pozostaje w niezmienionych bajtach `repo.meta.json`; końcowe inventory obu lokalizacji jest porównywane bez fizycznej ścieżki. Test potwierdza zgodność payloadu, wykrywa zmianę źródła po kopiowaniu, zmianę celu oraz brak identity.
-- **CONTRACT_PROVED:** `.lock` nie jest kopiowany. Źródłowe ACL i owner nie są kopiowane. Katalogi identity są tworzone przez `create_private_directory`; `validate_private_directory` sprawdza cel przed kopiowaniem, nowo utworzone katalogi i ponownie wszystkie katalogi na końcu. Testy używają rzeczywistego Windows API i sprawdzają odmowę nieufnego celu.
-- **CONTRACT_PROVED:** Cel musi być pusty i rozłączny ze źródłem. `xb` odmawia nadpisania istniejącego pliku. Testy potwierdzają odmowę dla tego samego/nakładającego się root, niepustego celu, niekompletnego źródła oraz częściowego błędu kopiowania lub `fsync`. Przy częściowym błędzie źródło pozostaje, cel może być niekompletny; funkcja nie usuwa go automatycznie.
-- **DIRECT_EVIDENCE MCP:** `get_module_context` wskazał trzy zależności: `registry_migration_inventory`, `registry_root_inventory`, `windows_private_directory`. Trzy funkcje `_assert_disjoint_roots` (28–40), `_copy_verified_file` (43–70), `_copy_registry_payload` (73–185) są zgodne z aktualnym źródłem; `workspace_sync=verified`, revision 1640, zero błędów składni.
+- **CONTRACT_PROVED:** Rekord zawiera dokładnie `schema_version` i względną nazwę generacji utworzoną z UUID. Po publikacji `_read_published_registry_root` odczytuje ten sam cel; brak rekordu zwraca `None`, a błędny JSON, schemat, nazwa generacji, brak celu, niepoprawne ACL, plik niejednoznaczny lub hardlink zgłaszają `RegistryMigrationError`. Testy obejmują te odmowy.
+- **CONTRACT_PROVED:** `_publish_registry_root` sprawdza brak istniejącego routingu i waliduje prywatne katalogi przed zapisem. Publikacja używa `os.rename`, który na Windows odmawia zastąpienia istniejącego celu. Test kolizji wprowadza konkurencyjny rekord tuż przed rzeczywistym `os.rename`; istniejący rekord pozostaje bez zmian. Nie jest to test równoczesnej migracji dwóch procesów.
+- **CONTRACT_PROVED:** Błąd `fsync` albo `rename` nie publikuje routingu; plik tymczasowy jest usuwany, utworzona generacja pozostaje. Nieopublikowana generacja nie jest adoptowana przez odczyt. Testy wykonano na izolowanych katalogach z rzeczywistym Windows API.
+- **DIRECT_EVIDENCE MCP:** `get_module_context` wykazał dwie zależności: `registry_migration_inventory` i `windows_private_directory`. Pięć funkcji `_new_registry_generation_name` (29–33), `_generation_name_is_valid` (36–52), `_validate_generation_root` (55–76), `_read_published_registry_root` (79–146), `_publish_registry_root` (149–244) zostało odczytanych z `workspace_sync=verified`, revision 1642, przy zerowej liczbie błędów składni. Początkowe wywołanie napotkało błąd transportu, a jedno przejściowo `workspace_sync=unverified`; późniejszy odczyt obu symboli był zweryfikowany.
 
 ## LIMITATIONS / UNKNOWN
 
-- Funkcja nie nabywa EXCLUSIVE; przyszły caller musi utrzymać admission przez całe kopiowanie i publikację. Nie przełącza providera, nie usuwa źródła i nie autoryzuje niekompletnego celu.
-- Testy symulowanych zmian i błędów nie dowodzą odporności na wszystkie wyścigi filesystem ani awarię zasilania. `fsync` dotyczy plików, nie trwałości całej operacji migracji.
-- Nie uruchomiono migracji produkcyjnej, nie czytano rzeczywistego registry i nie weryfikowano adopcji przez aktywny backend.
+- Moduł nie jest jeszcze zintegrowany z providerem registry root i nie nabywa admission. Caller musi osobno utrzymać EXCLUSIVE i zweryfikować skopiowany payload. Nie wykonywano produkcyjnego cutover, nie czytano aktywnego registry i nie tworzono katalogów w rzeczywistym profilu.
+- `fsync` pliku i `rename` nie dowodzą trwałości całej migracji przy utracie zasilania. Nie wykonano testu równoległych migratorów ani adopcji modułu przez aktywny backend.
+- Odczyt weryfikuje typ pliku, brak reparse point i liczbę linków oraz prywatność katalogu; nie ma osobnej kontroli DACL samego rekordu. Ocena bezpieczeństwa historycznie istniejącego pliku o niestandardowej DACL pozostaje poza dowodem tych testów.
 
 ## FULL_DIFFS
 
 ```diff
-diff --git a/contextor/core/registry_migration_copy.py b/contextor/core/registry_migration_copy.py
+diff --git a/contextor/core/registry_migration_routing.py b/contextor/core/registry_migration_routing.py
 new file mode 100644
-index 0000000..8b4f008
+index 0000000..b95dbe6
 --- /dev/null
-+++ b/contextor/core/registry_migration_copy.py
-@@ -0,0 +1,186 @@
++++ b/contextor/core/registry_migration_routing.py
+@@ -0,0 +1,245 @@
 +
-+"""Verified, non-destructive registry payload copying."""
++"""Persistent routing for a completed Windows registry migration."""
 +
 +from __future__ import annotations
 +
-+import hashlib
++import json
 +import os
++import stat
++import tempfile
++import uuid
 +from pathlib import Path
 +
 +from contextor.core.registry_migration_inventory import (
 +    RegistryMigrationError,
-+    RegistryFileEvidence,
 +    _assert_plain_directory_path,
 +    _read_stable_file,
 +)
-+from contextor.core.registry_root_inventory import (
-+    RegistryRootInventory,
-+    inspect_registry_root_for_migration,
-+    registry_root_payload_matches,
-+)
 +from contextor.core.windows_private_directory import (
 +    PrivateDirectoryError,
-+    create_private_directory,
 +    validate_private_directory,
 +)
 +
 +
-+def _assert_disjoint_roots(
-+    source: Path,
-+    destination: Path,
-+) -> None:
-+    if (
-+        source == destination
-+        or source in destination.parents
-+        or destination in source.parents
-+        or source.samefile(destination)
++ROUTING_FILE_NAME = "registry-routing.json"
++ROUTING_SCHEMA_VERSION = 1
++REGISTRY_GENERATION_PREFIX = "registry-data-"
++
++
++def _new_registry_generation_name() -> str:
++    return (
++        REGISTRY_GENERATION_PREFIX
++        + uuid.uuid4().hex
++    )
++
++
++def _generation_name_is_valid(name: object) -> bool:
++    if not isinstance(name, str):
++        return False
++
++    if not name.startswith(
++        REGISTRY_GENERATION_PREFIX
 +    ):
-+        raise RegistryMigrationError(
-+            "Registry migration roots overlap"
-+        )
++        return False
 +
++    identifier = name[
++        len(REGISTRY_GENERATION_PREFIX):
++    ]
 +
-+def _copy_verified_file(
-+    source: Path,
-+    destination: Path,
-+    evidence: RegistryFileEvidence,
-+) -> None:
-+    data = _read_stable_file(source)
-+
-+    if (
-+        len(data) != evidence.size
-+        or hashlib.sha256(data).hexdigest()
-+        != evidence.sha256
-+    ):
-+        raise RegistryMigrationError(
-+            f"Source registry payload changed: "
-+            f"{evidence.name}"
-+        )
-+
-+    with destination.open("xb") as stream:
-+        written = stream.write(data)
-+
-+        if written != len(data):
-+            raise RegistryMigrationError(
-+                f"Incomplete registry payload write: "
-+                f"{evidence.name}"
-+            )
-+
-+        stream.flush()
-+        os.fsync(stream.fileno())
-+
-+
-+def _copy_registry_payload(
-+    source_root: str | Path,
-+    destination_root: str | Path,
-+) -> RegistryRootInventory:
-+    """Copy and verify registry payload without changing routing.
-+
-+    The caller must hold exclusive migration admission throughout
-+    this operation and any subsequent publication of the new root.
-+
-+    Both locations must already exist. The destination must be
-+    an empty private directory.
-+
-+    Failures preserve the source and may leave an incomplete
-+    destination. An incomplete destination is never authorized
-+    for runtime use by this function.
-+    """
 +    try:
-+        source = _assert_plain_directory_path(
-+            source_root
++        return uuid.UUID(hex=identifier).hex == identifier
++    except ValueError:
++        return False
++
++
++def _validate_generation_root(
++    directory: Path,
++    generation: str,
++) -> Path:
++    if not _generation_name_is_valid(generation):
++        raise RegistryMigrationError(
++            "Invalid registry generation name"
 +        )
 +
-+        destination = _assert_plain_directory_path(
-+            destination_root
++    state = directory / generation
++
++    _assert_plain_directory_path(state)
++
++    validate_private_directory(state)
++
++    root = state / "repositories"
++
++    _assert_plain_directory_path(root)
++
++    validate_private_directory(root)
++
++    return root
++
++
++def _read_published_registry_root(
++    directory: Path,
++) -> Path | None:
++    """Read published routing without repairing invalid state."""
++    if os.name != "nt":
++        raise RegistryMigrationError(
++            "Registry migration routing requires Windows"
 +        )
 +
-+        _assert_disjoint_roots(
-+            source,
-+            destination,
++    try:
++        directory = _assert_plain_directory_path(
++            directory
 +        )
 +
-+        validate_private_directory(
-+            destination
-+        )
++        validate_private_directory(directory)
 +
-+        if any(destination.iterdir()):
-+            raise RegistryMigrationError(
-+                "Destination registry is not empty"
-+            )
++        path = directory / ROUTING_FILE_NAME
 +
-+        source_inventory = (
-+            inspect_registry_root_for_migration(
-+                source
-+            )
-+        )
++        try:
++            metadata = path.lstat()
++        except FileNotFoundError:
++            return None
 +
-+        for repository in source_inventory.repositories:
-+            target = create_private_directory(
-+                destination,
-+                repository.directory.name,
-+            )
-+
-+            validate_private_directory(
-+                target
-+            )
-+
-+            for evidence in repository.files:
-+                _copy_verified_file(
-+                    repository.directory / evidence.name,
-+                    target / evidence.name,
-+                    evidence,
-+                )
-+
-+        final_source = (
-+            inspect_registry_root_for_migration(
-+                source
-+            )
-+        )
-+
-+        if not registry_root_payload_matches(
-+            source_inventory,
-+            final_source,
++        if (
++            not stat.S_ISREG(metadata.st_mode)
++            or metadata.st_file_attributes
++            & stat.FILE_ATTRIBUTE_REPARSE_POINT
++            or metadata.st_nlink != 1
 +        ):
 +            raise RegistryMigrationError(
-+                "Source registry changed during copy"
++                "Invalid registry routing file"
 +            )
 +
-+        final_destination = (
-+            inspect_registry_root_for_migration(
-+                destination
-+            )
++        payload = json.loads(
++            _read_stable_file(path)
 +        )
 +
-+        if not registry_root_payload_matches(
-+            source_inventory,
-+            final_destination,
++        if (
++            not isinstance(payload, dict)
++            or set(payload) != {
++                "schema_version",
++                "generation",
++            }
++            or type(payload["schema_version"]) is not int
++            or payload["schema_version"]
++            != ROUTING_SCHEMA_VERSION
 +        ):
 +            raise RegistryMigrationError(
-+                "Copied registry payload does not match source"
++                "Invalid registry routing record"
 +            )
 +
-+        validate_private_directory(
-+            destination
++        return _validate_generation_root(
++            directory,
++            payload["generation"],
 +        )
-+
-+        for repository in final_destination.repositories:
-+            validate_private_directory(
-+                repository.directory
-+            )
-+
-+        return final_destination
 +
 +    except RegistryMigrationError:
 +        raise
@@ -217,42 +177,141 @@ index 0000000..8b4f008
 +        PrivateDirectoryError,
 +    ) as exc:
 +        raise RegistryMigrationError(
-+            "Cannot copy registry payload"
++            "Cannot read registry routing"
 +        ) from exc
 +
-diff --git a/tests/test_registry_migration_copy.py b/tests/test_registry_migration_copy.py
++
++def _publish_registry_root(
++    directory: Path,
++    generation: str,
++) -> Path:
++    """Publish routing once, without replacing existing routing.
++
++    The caller must hold exclusive migration admission and
++    must have completed verified registry copying.
++
++    This operation does not authorize or verify the payload.
++    """
++    if os.name != "nt":
++        raise RegistryMigrationError(
++            "Registry migration routing requires Windows"
++        )
++
++    temporary: Path | None = None
++
++    try:
++        directory = _assert_plain_directory_path(
++            directory
++        )
++
++        validate_private_directory(directory)
++
++        if (
++            _read_published_registry_root(directory)
++            is not None
++        ):
++            raise RegistryMigrationError(
++                "Registry routing is already published"
++            )
++
++        destination = _validate_generation_root(
++            directory,
++            generation,
++        )
++
++        payload = json.dumps(
++            {
++                "schema_version": ROUTING_SCHEMA_VERSION,
++                "generation": generation,
++            },
++            sort_keys=True,
++            separators=(",", ":"),
++        ).encode("utf-8")
++
++        with tempfile.NamedTemporaryFile(
++            mode="wb",
++            dir=directory,
++            prefix=f".{ROUTING_FILE_NAME}.",
++            suffix=".tmp",
++            delete=False,
++        ) as stream:
++            temporary = Path(stream.name)
++
++            written = stream.write(payload)
++
++            if written != len(payload):
++                raise RegistryMigrationError(
++                    "Incomplete registry routing write"
++                )
++
++            stream.flush()
++            os.fsync(stream.fileno())
++
++        # On Windows, os.rename refuses an existing target.
++        # Source and target belong to the same directory.
++        os.rename(
++            temporary,
++            directory / ROUTING_FILE_NAME,
++        )
++
++        temporary = None
++
++        return destination
++
++    except RegistryMigrationError:
++        raise
++
++    except (
++        OSError,
++        ValueError,
++        TypeError,
++        PrivateDirectoryError,
++    ) as exc:
++        raise RegistryMigrationError(
++            "Cannot publish registry routing"
++        ) from exc
++
++    finally:
++        if temporary is not None:
++            try:
++                temporary.unlink(missing_ok=True)
++            except OSError:
++                pass
++
+diff --git a/tests/test_registry_migration_routing.py b/tests/test_registry_migration_routing.py
 new file mode 100644
-index 0000000..b7c1f39
+index 0000000..0235bbb
 --- /dev/null
-+++ b/tests/test_registry_migration_copy.py
-@@ -0,0 +1,637 @@
++++ b/tests/test_registry_migration_routing.py
+@@ -0,0 +1,484 @@
 +
 +import json
 +import os
-+import uuid
 +
 +import pytest
 +
-+from contextor.core import registry_migration_copy as copy
-+from contextor.core import windows_private_directory as private
-+from contextor.core.registry_migration_inventory import (
-+    REGISTRY_JSON_FILES,
-+    RegistryMigrationError,
++from contextor.core import (
++    registry_migration_routing as routing,
 +)
-+from contextor.core.registry_root_inventory import (
-+    inspect_registry_root_for_migration,
-+    registry_root_payload_matches,
++from contextor.core import (
++    windows_private_directory as private,
++)
++from contextor.core.private_registry_provisioning import (
++    provision_private_registry_root,
++)
++from contextor.core.registry_migration_inventory import (
++    RegistryMigrationError,
 +)
 +
 +
 +pytestmark = pytest.mark.skipif(
 +    os.name != "nt",
-+    reason="Requires native Windows private directories",
++    reason="Requires Windows registry routing",
 +)
 +
 +
 +@pytest.fixture
-+def roots(tmp_path):
++def directory(tmp_path):
 +    import win32security
 +
 +    parent = tmp_path / "trusted-parent"
@@ -263,13 +322,7 @@ index 0000000..b7c1f39
 +    descriptor = (
 +        win32security
 +        .ConvertStringSecurityDescriptorToSecurityDescriptor(
-+            (
-+                f"O:{sid}"
-+                "D:P"
-+                f"(A;OICI;FA;;;{sid})"
-+                "(A;OICI;FA;;;SY)"
-+                "(A;OICI;FA;;;BA)"
-+            ),
++            private._private_directory_sddl(sid),
 +            win32security.SDDL_REVISION_1,
 +        )
 +    )
@@ -285,248 +338,270 @@ index 0000000..b7c1f39
 +        None,
 +    )
 +
-+    private._assert_trusted_parent_acl(
-+        parent
-+    )
++    private._assert_trusted_parent_acl(parent)
 +
-+    source = parent / "source"
-+    source.mkdir()
-+
-+    destination = private.create_private_directory(
++    return private.create_private_directory(
 +        parent,
-+        "destination",
++        "admission",
 +    )
 +
-+    return source, destination
 +
++def _generation(directory):
++    name = routing._new_registry_generation_name()
 +
-+def _create_identity(
-+    registry_root,
-+    repo_root,
-+):
-+    repo_root.mkdir(
-+        parents=True,
-+        exist_ok=True,
++    root = provision_private_registry_root(
++        directory / name
 +    )
 +
-+    repo_id = f"ctx_{uuid.uuid4().hex[:8]}"
++    return name, root
 +
-+    directory = (
-+        registry_root
-+        / f"{repo_root.name}__{repo_id}"
++
++def _record(directory):
++    return directory / routing.ROUTING_FILE_NAME
++
++
++def _write_record(directory, payload):
++    _record(directory).write_text(
++        json.dumps(payload),
++        encoding="utf-8",
 +    )
 +
-+    directory.mkdir()
 +
-+    for name in REGISTRY_JSON_FILES:
-+        payload = {
-+            "schema_version": 1,
-+        }
-+
-+        if name == "repo.meta.json":
-+            payload.update({
-+                "repo_id": repo_id,
-+                "repo_name": repo_root.name,
-+                "root_path": str(repo_root.resolve()),
-+            })
-+
-+        if name.endswith("_registry.json"):
-+            payload.update({
-+                "path_to_id": {},
-+                "id_to_path": {},
-+            })
-+
-+        data = json.dumps(
-+            payload,
-+            indent=2,
-+        ).encode("utf-8")
-+
-+        (directory / name).write_bytes(data)
-+
-+    return directory
-+
-+
-+def _snapshot(directory):
-+    return {
-+        item.relative_to(directory): item.read_bytes()
-+        for item in directory.rglob("*")
-+        if item.is_file()
-+    }
-+
-+
-+def test_empty_registry_copy(roots):
-+    source, destination = roots
-+
-+    result = copy._copy_registry_payload(
-+        source,
-+        destination,
++def test_missing_record_returns_none(directory):
++    assert (
++        routing._read_published_registry_root(directory)
++        is None
 +    )
 +
-+    assert result.directory == destination
-+    assert result.repositories == ()
-+    assert list(source.iterdir()) == []
-+    assert list(destination.iterdir()) == []
++    assert list(directory.iterdir()) == []
 +
 +
-+def test_copies_all_identities_without_changing_source(
-+    roots,
-+    tmp_path,
-+):
-+    source, destination = roots
++def test_generation_names_are_unique():
++    first = routing._new_registry_generation_name()
++    second = routing._new_registry_generation_name()
 +
-+    _create_identity(
-+        source,
-+        tmp_path / "first-repository",
-+    )
++    assert first != second
 +
-+    _create_identity(
-+        source,
-+        tmp_path / "second-repository",
-+    )
++    assert routing._generation_name_is_valid(first)
++    assert routing._generation_name_is_valid(second)
 +
-+    before = _snapshot(source)
 +
-+    result = copy._copy_registry_payload(
-+        source,
-+        destination,
-+    )
-+
-+    assert len(result.repositories) == 2
-+
-+    assert _snapshot(source) == before
-+    assert _snapshot(destination) == before
-+
-+    assert registry_root_payload_matches(
-+        inspect_registry_root_for_migration(source),
-+        result,
++def test_publish_and_read(directory):
++    generation, destination = _generation(
++        directory
 +    )
 +
 +    assert (
-+        private.validate_private_directory(destination)
++        routing._publish_registry_root(
++            directory,
++            generation,
++        )
 +        == destination
 +    )
 +
-+    for repository in result.repositories:
-+        assert (
-+            private.validate_private_directory(
-+                repository.directory
-+            )
-+            == repository.directory
-+        )
-+
-+
-+def test_does_not_copy_lock_artifact(
-+    roots,
-+    tmp_path,
-+):
-+    source, destination = roots
-+
-+    identity = _create_identity(
-+        source,
-+        tmp_path / "repository",
++    assert (
++        routing._read_published_registry_root(directory)
++        == destination
 +    )
 +
-+    lock = identity / ".lock"
-+    lock.write_bytes(b"preserved")
++    assert json.loads(
++        _record(directory).read_bytes()
++    ) == {
++        "schema_version": routing.ROUTING_SCHEMA_VERSION,
++        "generation": generation,
++    }
 +
-+    result = copy._copy_registry_payload(
-+        source,
-+        destination,
++
++def test_published_record_is_not_overwritten(directory):
++    first, first_root = _generation(directory)
++    second, second_root = _generation(directory)
++
++    routing._publish_registry_root(
++        directory,
++        first,
 +    )
 +
-+    assert lock.read_bytes() == b"preserved"
-+
-+    assert not (
-+        result.repositories[0].directory / ".lock"
-+    ).exists()
-+
-+    assert {
-+        item.name
-+        for item in result.repositories[0].files
-+    } == REGISTRY_JSON_FILES
-+
-+
-+def test_nonempty_destination_is_rejected(
-+    roots,
-+    tmp_path,
-+):
-+    source, destination = roots
-+
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    marker = destination / "marker"
-+    marker.write_bytes(b"preserved")
-+
-+    before = _snapshot(source)
++    before = _record(directory).read_bytes()
 +
 +    with pytest.raises(
 +        RegistryMigrationError,
-+        match="Destination registry is not empty",
++        match="already published",
 +    ):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+    assert _snapshot(source) == before
-+    assert marker.read_bytes() == b"preserved"
-+    assert list(destination.iterdir()) == [marker]
-+
-+
-+def test_same_root_is_rejected(roots):
-+    _, destination = roots
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="roots overlap",
-+    ):
-+        copy._copy_registry_payload(
-+            destination,
-+            destination,
-+        )
-+
-+
-+@pytest.mark.parametrize(
-+    "reverse",
-+    [False, True],
-+)
-+def test_nested_roots_are_rejected(
-+    roots,
-+    reverse,
-+):
-+    source, _ = roots
-+
-+    nested = source / "nested"
-+    nested.mkdir()
-+
-+    first, second = (
-+        (nested, source)
-+        if reverse
-+        else (source, nested)
-+    )
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="roots overlap",
-+    ):
-+        copy._copy_registry_payload(
-+            first,
++        routing._publish_registry_root(
++            directory,
 +            second,
 +        )
 +
-+    assert nested.is_dir()
++    assert _record(directory).read_bytes() == before
++
++    assert (
++        routing._read_published_registry_root(directory)
++        == first_root
++    )
++
++    assert second_root.is_dir()
 +
 +
-+def test_untrusted_destination_is_rejected(
-+    roots,
++def test_malformed_record_is_not_missing(directory):
++    path = _record(directory)
++    path.write_bytes(b"invalid JSON")
++
++    with pytest.raises(RegistryMigrationError):
++        routing._read_published_registry_root(directory)
++
++    assert path.read_bytes() == b"invalid JSON"
++
++
++@pytest.mark.parametrize(
++    "schema",
++    [
++        None,
++        True,
++        "1",
++        routing.ROUTING_SCHEMA_VERSION + 1,
++    ],
++)
++def test_invalid_schema_is_rejected(directory, schema):
++    generation, _ = _generation(directory)
++
++    _write_record(
++        directory,
++        {
++            "schema_version": schema,
++            "generation": generation,
++        },
++    )
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry routing record",
++    ):
++        routing._read_published_registry_root(directory)
++
++
++@pytest.mark.parametrize(
++    "generation",
++    [
++        "",
++        "..",
++        "../outside",
++        "registry-data-invalid",
++        None,
++    ],
++)
++def test_invalid_generation_is_rejected(
++    directory,
++    generation,
++):
++    _write_record(
++        directory,
++        {
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": generation,
++        },
++    )
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry generation name",
++    ):
++        routing._read_published_registry_root(directory)
++
++
++def test_absolute_generation_is_rejected(
++    directory,
 +    tmp_path,
 +):
-+    source, destination = roots
++    _write_record(
++        directory,
++        {
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": str(tmp_path.resolve()),
++        },
++    )
 +
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry generation name",
++    ):
++        routing._read_published_registry_root(directory)
++
++
++def test_missing_destination_is_rejected(directory):
++    _write_record(
++        directory,
++        {
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": routing._new_registry_generation_name(),
++        },
++    )
++
++    with pytest.raises(RegistryMigrationError):
++        routing._read_published_registry_root(directory)
++
++    assert _record(directory).is_file()
++
++
++def test_extra_record_field_is_rejected(directory):
++    generation, _ = _generation(directory)
++
++    _write_record(
++        directory,
++        {
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": generation,
++            "unexpected": True,
++        },
++    )
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry routing record",
++    ):
++        routing._read_published_registry_root(directory)
++
++
++def test_directory_at_record_path_is_rejected(directory):
++    path = _record(directory)
++    path.mkdir()
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry routing file",
++    ):
++        routing._read_published_registry_root(directory)
++
++    assert path.is_dir()
++
++
++def test_hardlinked_record_is_rejected(directory):
++    generation, _ = _generation(directory)
++
++    routing._publish_registry_root(
++        directory,
++        generation,
++    )
++
++    alias = directory / "routing-alias"
++
++    os.link(
++        _record(directory),
++        alias,
++    )
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="Invalid registry routing file",
++    ):
++        routing._read_published_registry_root(directory)
++
++
++def test_untrusted_destination_is_rejected(directory):
 +    import win32security
++
++    generation, destination = _generation(
++        directory
++    )
 +
 +    sid = private._current_token_user_sid()
 +
@@ -534,12 +609,8 @@ index 0000000..b7c1f39
 +        win32security
 +        .ConvertStringSecurityDescriptorToSecurityDescriptor(
 +            (
-+                f"O:{sid}"
-+                "D:P"
-+                f"(A;OICI;FA;;;{sid})"
-+                "(A;OICI;FA;;;SY)"
-+                "(A;OICI;FA;;;BA)"
-+                "(A;;FR;;;WD)"
++                private._private_directory_sddl(sid)
++                + "(A;;FR;;;WD)"
 +            ),
 +            win32security.SDDL_REVISION_1,
 +        )
@@ -556,315 +627,149 @@ index 0000000..b7c1f39
 +        None,
 +    )
 +
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    before = _snapshot(source)
-+
 +    with pytest.raises(RegistryMigrationError):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
++        routing._publish_registry_root(
++            directory,
++            generation,
 +        )
 +
-+    assert list(destination.iterdir()) == []
-+    assert _snapshot(source) == before
++    assert not _record(directory).exists()
 +
 +
-+def test_invalid_source_is_rejected_before_copy(
-+    roots,
-+    tmp_path,
-+):
-+    source, destination = roots
-+
-+    identity = _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    (identity / "transaction.tmp").write_bytes(
-+        b"preserved"
-+    )
-+
-+    before = _snapshot(source)
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="unfinished transaction",
-+    ):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+    assert _snapshot(source) == before
-+    assert list(destination.iterdir()) == []
-+
-+
-+def test_changed_source_file_is_rejected(
-+    roots,
-+    tmp_path,
++def test_fsync_failure_prevents_publication(
++    directory,
 +    monkeypatch,
 +):
-+    source, destination = roots
-+
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    original = copy._read_stable_file
-+
-+    def changed_read(path):
-+        return original(path) + b" "
-+
-+    monkeypatch.setattr(
-+        copy,
-+        "_read_stable_file",
-+        changed_read,
-+    )
-+
-+    before = _snapshot(source)
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="Source registry payload changed",
-+    ):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+    assert _snapshot(source) == before
-+
-+
-+def test_copy_failure_preserves_source(
-+    roots,
-+    tmp_path,
-+    monkeypatch,
-+):
-+    source, destination = roots
-+
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    original = copy._copy_verified_file
-+    copied = []
-+
-+    error = OSError("Simulated copy failure")
-+
-+    def failing_copy(source_file, target_file, evidence):
-+        if copied:
-+            raise error
-+
-+        original(
-+            source_file,
-+            target_file,
-+            evidence,
-+        )
-+
-+        copied.append(target_file)
-+
-+    monkeypatch.setattr(
-+        copy,
-+        "_copy_verified_file",
-+        failing_copy,
-+    )
-+
-+    before = _snapshot(source)
-+
-+    with pytest.raises(
-+        RegistryMigrationError
-+    ) as exc_info:
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+    assert exc_info.value.__cause__ is error
-+    assert _snapshot(source) == before
-+    assert len(copied) == 1
-+    assert copied[0].is_file()
-+
-+
-+def test_source_change_after_copy_is_detected(
-+    roots,
-+    tmp_path,
-+    monkeypatch,
-+):
-+    source, destination = roots
-+
-+    identity = _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    original = copy._copy_verified_file
-+    copied = []
-+
-+    def changing_copy(source_file, target_file, evidence):
-+        original(
-+            source_file,
-+            target_file,
-+            evidence,
-+        )
-+
-+        copied.append(target_file)
-+
-+        if len(copied) == len(REGISTRY_JSON_FILES):
-+            path = identity / "module_slots.json"
-+
-+            payload = json.loads(path.read_bytes())
-+            payload["changed"] = True
-+
-+            path.write_text(
-+                json.dumps(payload),
-+                encoding="utf-8",
-+            )
-+
-+    monkeypatch.setattr(
-+        copy,
-+        "_copy_verified_file",
-+        changing_copy,
-+    )
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="Source registry changed during copy",
-+    ):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+
-+def test_destination_mismatch_is_detected(
-+    roots,
-+    tmp_path,
-+    monkeypatch,
-+):
-+    source, destination = roots
-+
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    original = copy._copy_verified_file
-+
-+    def changing_copy(source_file, target_file, evidence):
-+        original(
-+            source_file,
-+            target_file,
-+            evidence,
-+        )
-+
-+        if evidence.name == "module_slots.json":
-+            payload = json.loads(
-+                target_file.read_bytes()
-+            )
-+
-+            payload["changed"] = True
-+
-+            target_file.write_text(
-+                json.dumps(payload),
-+                encoding="utf-8",
-+            )
-+
-+    monkeypatch.setattr(
-+        copy,
-+        "_copy_verified_file",
-+        changing_copy,
-+    )
-+
-+    before = _snapshot(source)
-+
-+    with pytest.raises(
-+        RegistryMigrationError,
-+        match="Copied registry payload does not match source",
-+    ):
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
-+        )
-+
-+    assert _snapshot(source) == before
-+
-+
-+def test_existing_payload_is_not_overwritten(
-+    roots,
-+    tmp_path,
-+):
-+    source, destination = roots
-+
-+    identity = _create_identity(
-+        source,
-+        tmp_path / "repository",
-+    )
-+
-+    inventory = (
-+        inspect_registry_root_for_migration(source)
-+    )
-+
-+    evidence = (
-+        inventory.repositories[0].files[0]
-+    )
-+
-+    target = destination / evidence.name
-+    target.write_bytes(b"preserved")
-+
-+    with pytest.raises(FileExistsError):
-+        copy._copy_verified_file(
-+            identity / evidence.name,
-+            target,
-+            evidence,
-+        )
-+
-+    assert target.read_bytes() == b"preserved"
-+
-+
-+def test_failed_fsync_prevents_success(
-+    roots,
-+    tmp_path,
-+    monkeypatch,
-+):
-+    source, destination = roots
-+
-+    _create_identity(
-+        source,
-+        tmp_path / "repository",
++    generation, destination = _generation(
++        directory
 +    )
 +
 +    error = OSError("Simulated fsync failure")
 +
-+    def failing_fsync(descriptor):
++    def fail(descriptor):
 +        raise error
 +
 +    monkeypatch.setattr(
-+        copy.os,
++        routing.os,
 +        "fsync",
-+        failing_fsync,
++        fail,
 +    )
-+
-+    before = _snapshot(source)
 +
 +    with pytest.raises(
 +        RegistryMigrationError
 +    ) as exc_info:
-+        copy._copy_registry_payload(
-+            source,
-+            destination,
++        routing._publish_registry_root(
++            directory,
++            generation,
 +        )
 +
 +    assert exc_info.value.__cause__ is error
-+    assert _snapshot(source) == before
++
++    assert not _record(directory).exists()
++
++    assert destination.is_dir()
++
++    assert list(directory.iterdir()) == [
++        destination.parent
++    ]
++
++
++def test_rename_failure_prevents_publication(
++    directory,
++    monkeypatch,
++):
++    generation, destination = _generation(
++        directory
++    )
++
++    error = OSError("Simulated rename failure")
++
++    def fail(source, target):
++        raise error
++
++    monkeypatch.setattr(
++        routing.os,
++        "rename",
++        fail,
++    )
++
++    with pytest.raises(
++        RegistryMigrationError
++    ) as exc_info:
++        routing._publish_registry_root(
++            directory,
++            generation,
++        )
++
++    assert exc_info.value.__cause__ is error
++
++    assert not _record(directory).exists()
++
++    assert destination.is_dir()
++
++    assert list(directory.iterdir()) == [
++        destination.parent
++    ]
++
++
++def test_publication_does_not_replace_racing_record(
++    directory,
++    monkeypatch,
++):
++    generation, _ = _generation(directory)
++
++    other, other_root = _generation(directory)
++
++    original = routing.os.rename
++
++    competing_record = json.dumps(
++        {
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": other,
++        }
++    ).encode("utf-8")
++
++    def competing_rename(source, target):
++        with target.open("xb") as stream:
++            stream.write(competing_record)
++
++        original(source, target)
++
++    monkeypatch.setattr(
++        routing.os,
++        "rename",
++        competing_rename,
++    )
++
++    with pytest.raises(RegistryMigrationError):
++        routing._publish_registry_root(
++            directory,
++            generation,
++        )
++
++    assert (
++        _record(directory).read_bytes()
++        == competing_record
++    )
++
++    assert (
++        routing._read_published_registry_root(directory)
++        == other_root
++    )
++
++
++def test_unpublished_generation_is_not_adopted(directory):
++    _, destination = _generation(directory)
++
++    assert destination.is_dir()
++
++    assert (
++        routing._read_published_registry_root(directory)
++        is None
++    )
 +
 ```
 
 ## VERDICT
 
-**PASS** — zakres prywatnego kopiowania zrealizowany, a wskazane testy i celowana kontrola MCP przeszły.
+**PASS** — zakres prywatnego rekordu routingu wykonany, a wszystkie wskazane testy i celowana kontrola MCP przeszły.
