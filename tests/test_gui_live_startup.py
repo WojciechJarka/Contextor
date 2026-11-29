@@ -124,6 +124,26 @@ def _make_controller(repo_path, root=None):
     return controller
 
 
+def test_refresh_repo_identity_matches_equivalent_path_separators(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    identity = PersistentIdentityRegistry(str(repo))
+    controller = _make_controller(str(repo).replace("\\", "/"))
+
+    result = ContextorGUI._refresh_repo_identity(controller, str(repo))
+
+    assert result.repo_id == identity.repo_id
+    assert controller.repo_id_var.get() == f"Repo ID: {identity.repo_id}"
+
+    other = tmp_path / "other"
+    other.mkdir()
+    other_identity = PersistentIdentityRegistry(str(other))
+    result = ContextorGUI._refresh_repo_identity(controller, str(other))
+
+    assert result.repo_id == other_identity.repo_id
+    assert controller.repo_id_var.get() == f"Repo ID: {identity.repo_id}"
+
+
 def test_selected_live_repository_predicate_does_not_read_tk_variable(tmp_path):
     selected = tmp_path / "selected"
     other = tmp_path / "other"

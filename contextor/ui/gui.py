@@ -2199,7 +2199,14 @@ class ContextorGUI:
             if getattr(self, "_closing", False):
                 return
             repo_path_var = getattr(self, "repo_path_var", None)
-            if repo_path_var is None or repo_path_var.get() == str(path):
+            if (
+                repo_path_var is None
+                or (
+                    repo_path_var.get()
+                    and Path(repo_path_var.get()).expanduser().resolve()
+                    == Path(path).expanduser().resolve()
+                )
+            ):
                 self.repo_id_var.set(label)
         if threading.current_thread() is threading.main_thread():
             apply_label()
