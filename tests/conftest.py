@@ -65,6 +65,12 @@ def isolate_registry_process_admission(monkeypatch):
         lambda: None,
     )
 
+    monkeypatch.setattr(
+        repository_storage,
+        "_published_registry_root",
+        lambda: None,
+    )
+
 
 @pytest.fixture
 def sample_repo(tmp_path):

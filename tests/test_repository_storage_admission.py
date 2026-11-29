@@ -39,6 +39,12 @@ def isolate_registry_process_admission(
         owner,
     )
 
+    monkeypatch.setattr(
+        repository_storage,
+        "_published_registry_root",
+        lambda: None,
+    )
+
     try:
         yield
     finally:
