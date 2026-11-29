@@ -1,205 +1,302 @@
-# P17-F3-FINAL-I2 — remove unauthorized cache deletion
+# P17-F3-RUNTIME-I1 — accept valid metadata-only identities
 
 ## FILES_CHANGED
 
-- `contextor/core/paths.py`
-- `tests/test_paths_and_cache.py`
-- `walkthrough.md` — tylko raport, poza FULL_DIFFS.
-
-## TEST_RESULTS
-
-- `.venv/Scripts/python.exe -m pytest -q tests/test_paths_and_cache.py`: **14 passed**, exit 0.
-- Testy obejmują bezpośrednie wywołania obu funkcji cleanup i automatyczny startup. Fixture używają wyłącznie katalogów tymczasowych.
-- Nie uruchomiono produkcyjnego cleanup, migracji ani FULL suite.
+- contextor/core/registry_migration_inventory.py
+- tests/test_registry_migration_inventory.py
+- tests/test_registry_root_inventory.py
+- walkthrough.md — tylko raport, poza FULL_DIFFS.
 
 ## CONTRACT_PROVED
 
-- `prune_superseded_legacy_repo_caches()` i `prune_test_cache_entries()` zwracają `{"removed": [], "errors": []}` bez operacji na katalogach. Testy zachowują bajty markerów legacy cache mimo niepoprawnego pliku metadata i nazwy repo `test_repo`.
-- `prune_startup_caches()` pozostaje z poprzedniego I1: zachowuje trzy sekcje wyniku, nie wywołuje destrukcyjnych cleanupów. `prune_orphaned_repository_caches()` także zachowuje repo-ID cache.
-- `repo_cache_dir()` i `legacy_repo_cache_dir()` nie były zmieniane; ich istniejące testy z pliku przeszły. Usunięto martwy regex `_TEST_CACHE_DIRECTORY` oraz importy `re` i `shutil`, których pozostały kod `paths.py` nie używa. Nie dodano wyjątków zależnych od konkretnych repozytoriów.
-- **LIMITATION:** Weryfikacja dotyczy kontraktu funkcji i testów izolowanych. Nie uruchomiono aktywnego Desktop/LIVE ani produkcyjnego cache.
+- inspect_registry_for_migration dopuszcza wyłącznie zestaw JSON z samym repo.meta.json albo pełny zestaw REGISTRY_JSON_FILES. Częściowy zestaw nadal jest odrzucany. Opcjonalny .lock pozostaje dozwolonym artefaktem, lecz nie wchodzi do inventory.files.
+- Kontrola transaction.tmp, *.json.tmp, nieznanych plików, typów wpisów, identity, ponownych hashy i końcowej listy wpisów pozostaje. Walidacja mapowań module/artifact działa dla pełnego zestawu; wariant metadata-only nie ma tych rejestrów do walidacji.
+- inventory.files wymienia tylko rzeczywiście obecne JSON. Istniejący _copy_registry_payload iteruje po tym evidence, tworzy prywatny katalog każdej identity, kopiuje wskazane bajty i porównuje finalne inventory źródła oraz celu. Nie wywołuje ensure_initialized ani recovery i nie przydziela repo_id. registry_root_payload_matches porównuje każdą identity i listę jej plików, więc pominięcie metadata-only jest wykrywane.
+- Nowe testy potwierdzają meta-only z .lock i bez niego, niezmienność bajtów źródła podczas inventory, odmowę częściowego zestawu, odmowę niedokończonej transakcji, mieszany root i wykrycie brakującej metadata-only identity. Wcześniejsze testy pełnej identity i copy przechodzą.
+
+## TEST_RESULTS
+
+- `.venv/Scripts/python.exe -m pytest -q tests/test_registry_migration_inventory.py tests/test_registry_root_inventory.py tests/test_registry_migration_copy.py tests/test_registry_migration.py`: **73 passed**, exit 0.
+- `git diff --check`: exit 0; tylko ostrzeżenia Git o przyszłej konwersji LF/CRLF.
+- Testy korzystały z fixture w tmp_path. Nie wykonano produkcyjnej migracji, recovery, inicjalizacji aktywnych rejestrów ani FULL suite.
+
+## LIMITATIONS
+
+- Nie wykonano osobnego rzeczywistego kopiowania mieszanej metadata-only/full domeny; poprawność tej ścieżki wynika z aktualnego kodu generującego evidence i iterującego po nim oraz z testu porównania inventory. Nie stanowi to dowodu autentyczności historycznej identity.
+- Wcześniejsze niezacommitowane zmiany paths.py, registry_migration.py i ich testów pozostawiono bez ingerencji.
 
 ## FULL_DIFFS
 
 ```diff
-diff --git a/contextor/core/paths.py b/contextor/core/paths.py
-index 3af64ed..6d5915c 100644
---- a/contextor/core/paths.py
-+++ b/contextor/core/paths.py
-@@ -15,8 +15,6 @@ Rules enforced here:
+diff --git a/contextor/core/registry_migration_inventory.py b/contextor/core/registry_migration_inventory.py
+index 0b069b8..249e98d 100644
+--- a/contextor/core/registry_migration_inventory.py
++++ b/contextor/core/registry_migration_inventory.py
+@@ -173,7 +173,12 @@ def inspect_registry_for_migration(
+                 "Registry contains an unfinished transaction"
+             )
  
- import hashlib
- import os
--import re
--import shutil
- from pathlib import Path
+-        if not REGISTRY_JSON_FILES <= names:
++        present_json = names & REGISTRY_JSON_FILES
++
++        if present_json not in (
++            {"repo.meta.json"},
++            REGISTRY_JSON_FILES,
++        ):
+             raise RegistryMigrationError(
+                 "Registry is missing required files"
+             )
+@@ -204,7 +209,7 @@ def inspect_registry_for_migration(
+         evidence = []
+         payloads = {}
  
- # ==========================================================
-@@ -217,64 +215,23 @@ def prune_orphaned_repository_caches() -> dict[str, list[str]]:
-     return {"removed": [], "errors": []}
+-        for name in sorted(REGISTRY_JSON_FILES):
++        for name in sorted(present_json):
+             data = _read_stable_file(directory / name)
  
+             try:
+@@ -239,29 +244,30 @@ def inspect_registry_for_migration(
+                 "Repository identity is inconsistent"
+             ) from exc
  
--_TEST_CACHE_DIRECTORY = re.compile(
--    r"^(?:test_.+|test_repo|repo|RealMcpLiveTest|TestRepoLive)-[0-9a-f]{16}$",
--    re.IGNORECASE,
--)
+-        for kind in ("module", "artifact"):
+-            registry = payloads[f"{kind}_registry.json"]
+-            forward = registry.get("path_to_id")
+-            reverse = registry.get("id_to_path")
 -
+-            if not isinstance(forward, dict) or not isinstance(
+-                reverse, dict
+-            ):
+-                raise RegistryMigrationError(
+-                    f"Invalid {kind} registry mappings"
+-                )
 -
- def prune_test_cache_entries() -> dict[str, list[str]]:
--    """Remove legacy cache directories created by pytest temporary repositories."""
--
--    cache_root = app_cache_dir()
--    result = {"removed": [], "errors": []}
--    if not cache_root.is_dir():
--        return result
--    resolved_root = cache_root.resolve()
--    for candidate in cache_root.iterdir():
--        if not candidate.is_dir() or not _TEST_CACHE_DIRECTORY.fullmatch(candidate.name):
--            continue
--        resolved_candidate = candidate.resolve()
--        if resolved_candidate.parent != resolved_root:
--            result["errors"].append(f"unsafe cache path: {resolved_candidate}")
--            continue
--        try:
--            shutil.rmtree(resolved_candidate)
--            result["removed"].append(candidate.name)
--        except OSError as exc:
--            result["errors"].append(f"{candidate.name}: {exc}")
--    return result
-+    """Preserve caches regardless of repository name.
+-            if (
+-                len(set(forward.values())) != len(forward)
+-                or len(forward) != len(reverse)
+-                or any(
+-                    reverse.get(identifier) != name
+-                    for name, identifier in forward.items()
+-                )
+-            ):
+-                raise RegistryMigrationError(
+-                    f"Inconsistent {kind} registry mappings"
+-                )
++        if present_json == REGISTRY_JSON_FILES:
++            for kind in ("module", "artifact"):
++                registry = payloads[f"{kind}_registry.json"]
++                forward = registry.get("path_to_id")
++                reverse = registry.get("id_to_path")
 +
-+    A test-like directory name is not evidence that the
-+    directory belongs to a disposable test fixture.
-+    """
-+    return {"removed": [], "errors": []}
++                if not isinstance(forward, dict) or not isinstance(
++                    reverse, dict
++                ):
++                    raise RegistryMigrationError(
++                        f"Invalid {kind} registry mappings"
++                    )
++
++                if (
++                    len(set(forward.values())) != len(forward)
++                    or len(forward) != len(reverse)
++                    or any(
++                        reverse.get(identifier) != name
++                        for name, identifier in forward.items()
++                    )
++                ):
++                    raise RegistryMigrationError(
++                        f"Inconsistent {kind} registry mappings"
++                    )
  
- 
- def prune_superseded_legacy_repo_caches() -> dict[str, list[str]]:
--    """Remove path-keyed caches only after the same registered root has a snapshot by ID."""
--
--    from contextor.core.repository_identity import registered_repository_identities
--
--    cache_root = app_cache_dir()
--    result = {"removed": [], "errors": []}
--    if not cache_root.is_dir():
--        return result
--    resolved_root = cache_root.resolve()
--    for identity in registered_repository_identities():
--        legacy = legacy_repo_cache_dir(identity.root_path)
--        current = cache_root / "repositories" / identity.repo_id
--        if not legacy.is_dir() or legacy == current:
--            continue
--        # A modern cache directory alone is not proof of a completed handoff.
--        # Keep the legacy parse cache until a complete revisioned snapshot exists.
--        if not (current / "engine_state.meta.json").is_file():
--            continue
--        resolved_legacy = legacy.resolve()
--        if resolved_legacy.parent != resolved_root:
--            result["errors"].append(f"unsafe cache path: {resolved_legacy}")
--            continue
--        try:
--            shutil.rmtree(resolved_legacy)
--            result["removed"].append(legacy.name)
--        except OSError as exc:
--            result["errors"].append(f"{legacy.name}: {exc}")
--    return result
-+    """Preserve legacy caches without verified deletion authority.
-+
-+    The existence of engine_state.meta.json does not establish
-+    that a complete, usable committed generation supersedes
-+    the legacy cache.
-+    """
-+    return {"removed": [], "errors": []}
- 
- 
- def prune_startup_caches() -> dict[str, dict[str, list[str]]]:
-diff --git a/tests/test_paths_and_cache.py b/tests/test_paths_and_cache.py
-index cb9faef..4bcc5fb 100644
---- a/tests/test_paths_and_cache.py
-+++ b/tests/test_paths_and_cache.py
-@@ -213,33 +213,60 @@ def test_startup_does_not_invoke_unsafe_cleanup(
-     }
- 
- 
--def test_superseded_legacy_cache_requires_matching_registry_and_snapshot(
-+def test_legacy_cache_is_preserved_without_verified_handoff(
-     tmp_path, monkeypatch
- ):
-     cache_root = tmp_path / "cache"
--    monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(cache_root))
--    migrated_repo = tmp_path / "migrated"
--    incomplete_repo = tmp_path / "incomplete"
--    unknown_repo = tmp_path / "unknown"
--    for repo in (migrated_repo, incomplete_repo, unknown_repo):
--        repo.mkdir()
--    migrated = PersistentIdentityRegistry(str(migrated_repo))
--    incomplete = PersistentIdentityRegistry(str(incomplete_repo))
--    migrated_legacy = legacy_repo_cache_dir(migrated_repo)
--    incomplete_legacy = legacy_repo_cache_dir(incomplete_repo)
--    unknown_legacy = legacy_repo_cache_dir(unknown_repo)
--    for directory in (migrated_legacy, incomplete_legacy, unknown_legacy):
--        directory.mkdir(parents=True)
--    current = cache_root / "repositories" / migrated.repo_id
-+    monkeypatch.setenv(
-+        "CONTEXTOR_CACHE_DIR",
-+        str(cache_root),
-+    )
-+
-+    repo = tmp_path / "repository"
-+    repo.mkdir()
-+
-+    registry = PersistentIdentityRegistry(str(repo))
-+
-+    legacy = legacy_repo_cache_dir(repo)
-+    legacy.mkdir(parents=True)
-+    marker = legacy / "important.json"
-+    marker.write_bytes(b"preserve")
-+
-+    current = cache_root / "repositories" / registry.repo_id
-     current.mkdir(parents=True)
--    (current / "engine_state.meta.json").write_text("{}", encoding="utf-8")
-+
-+    (current / "engine_state.meta.json").write_bytes(b"{}")
- 
-     result = prune_superseded_legacy_repo_caches()
- 
--    assert result == {"removed": [migrated_legacy.name], "errors": []}
--    assert not migrated_legacy.exists()
--    assert incomplete_legacy.is_dir()
--    assert unknown_legacy.is_dir()
-+    assert result == {"removed": [], "errors": []}
-+    assert marker.read_bytes() == b"preserve"
+         for item in evidence:
+             current = _read_stable_file(
+diff --git a/tests/test_registry_migration_inventory.py b/tests/test_registry_migration_inventory.py
+index 2b6dbf0..6aa5643 100644
+--- a/tests/test_registry_migration_inventory.py
++++ b/tests/test_registry_migration_inventory.py
+@@ -240,3 +240,83 @@ def test_actual_junction_rejected(tmp_path):
+     finally:
+         if junction.exists():
+             junction.rmdir()
 +
 +
-+def test_direct_test_cache_cleanup_preserves_real_repositories(
-+    tmp_path, monkeypatch
++@pytest.mark.parametrize(
++    "with_lock",
++    [False, True],
++)
++def test_metadata_only_identity_is_valid(
++    tmp_path,
++    with_lock,
 +):
-+    from contextor.core.paths import prune_test_cache_entries
++    root, directory = _registry(tmp_path)
 +
-+    cache_root = tmp_path / "cache"
-+    monkeypatch.setenv(
-+        "CONTEXTOR_CACHE_DIR",
-+        str(cache_root),
++    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
++        (directory / name).unlink()
++
++    if with_lock:
++        (directory / ".lock").write_bytes(b"")
++
++    before = {
++        item.name: item.read_bytes()
++        for item in directory.iterdir()
++    }
++
++    result = inspect_registry_for_migration(
++        root,
++        directory,
 +    )
 +
-+    repo = tmp_path / "test_repo"
-+    repo.mkdir()
++    assert result.identity.repo_id == "ctx_test"
++    assert tuple(
++        item.name for item in result.files
++    ) == ("repo.meta.json",)
 +
-+    legacy = legacy_repo_cache_dir(repo)
-+    legacy.mkdir(parents=True)
++    after = {
++        item.name: item.read_bytes()
++        for item in directory.iterdir()
++    }
 +
-+    marker = legacy / "important.json"
-+    marker.write_bytes(b"preserve")
++    assert after == before
 +
-+    result = prune_test_cache_entries()
 +
-+    assert result == {"removed": [], "errors": []}
-+    assert marker.read_bytes() == b"preserve"
++def test_metadata_only_with_partial_registry_is_rejected(
++    tmp_path,
++):
++    root, directory = _registry(tmp_path)
++
++    for name in REGISTRY_JSON_FILES - {
++        "repo.meta.json",
++        "module_slots.json",
++    }:
++        (directory / name).unlink()
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="missing required files",
++    ):
++        inspect_registry_for_migration(
++            root,
++            directory,
++        )
++
++
++def test_metadata_only_with_pending_transaction_is_rejected(
++    tmp_path,
++):
++    root, directory = _registry(tmp_path)
++
++    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
++        (directory / name).unlink()
++
++    (directory / "transaction.tmp").write_bytes(b"{}")
++
++    with pytest.raises(
++        RegistryMigrationError,
++        match="unfinished transaction",
++    ):
++        inspect_registry_for_migration(
++            root,
++            directory,
++        )
+diff --git a/tests/test_registry_root_inventory.py b/tests/test_registry_root_inventory.py
+index e6fcf2a..1988c9a 100644
+--- a/tests/test_registry_root_inventory.py
++++ b/tests/test_registry_root_inventory.py
+@@ -545,3 +545,93 @@ def test_relative_metadata_root_is_rejected(
+             registry_root
+         )
  
- 
- def test_cache_roundtrip(tmp_path, monkeypatch):
++
++def test_mixed_full_and_metadata_only_registry(
++    registry_root,
++    tmp_path,
++):
++    complete = _create_repository(
++        registry_root,
++        tmp_path / "complete",
++    )
++
++    metadata_only = _create_repository(
++        registry_root,
++        tmp_path / "metadata_only",
++    )
++
++    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
++        (metadata_only / name).unlink()
++
++    (metadata_only / ".lock").write_bytes(b"")
++
++    result = inventory.inspect_registry_root_for_migration(
++        registry_root
++    )
++
++    assert len(result.repositories) == 2
++
++    files_by_directory = {
++        item.directory.name: {
++            evidence.name for evidence in item.files
++        }
++        for item in result.repositories
++    }
++
++    assert files_by_directory[complete.name] == (
++        REGISTRY_JSON_FILES
++    )
++    assert files_by_directory[metadata_only.name] == {
++        "repo.meta.json"
++    }
++
++
++def test_metadata_only_identity_is_required_for_payload_match(
++    registry_root,
++    tmp_path,
++):
++    _create_repository(
++        registry_root,
++        tmp_path / "complete",
++    )
++
++    metadata_only = _create_repository(
++        registry_root,
++        tmp_path / "metadata_only",
++    )
++
++    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
++        (metadata_only / name).unlink()
++
++    destination = tmp_path / "destination"
++
++    shutil.copytree(
++        registry_root,
++        destination,
++    )
++
++    first = inventory.inspect_registry_root_for_migration(
++        registry_root
++    )
++
++    second = inventory.inspect_registry_root_for_migration(
++        destination
++    )
++
++    assert inventory.registry_root_payload_matches(
++        first,
++        second,
++    )
++
++    shutil.rmtree(
++        destination / metadata_only.name
++    )
++
++    incomplete = inventory.inspect_registry_root_for_migration(
++        destination
++    )
++
++    assert not inventory.registry_root_payload_matches(
++        first,
++        incomplete,
++    )
 ```
 
 ## VERDICT
 
-**PASS** — bezpośrednie i startupowe ścieżki wskazanych cleanupów zachowują cache, przy niezmienionym formacie wyników.
+**PASS** — zakres I1: walidacja metadata-only przy zachowaniu odmowy częściowego/tymczasowego stanu i bez zmian publicznego migratora.

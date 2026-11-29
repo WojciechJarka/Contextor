@@ -240,3 +240,83 @@ def test_actual_junction_rejected(tmp_path):
     finally:
         if junction.exists():
             junction.rmdir()
+
+
+@pytest.mark.parametrize(
+    "with_lock",
+    [False, True],
+)
+def test_metadata_only_identity_is_valid(
+    tmp_path,
+    with_lock,
+):
+    root, directory = _registry(tmp_path)
+
+    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
+        (directory / name).unlink()
+
+    if with_lock:
+        (directory / ".lock").write_bytes(b"")
+
+    before = {
+        item.name: item.read_bytes()
+        for item in directory.iterdir()
+    }
+
+    result = inspect_registry_for_migration(
+        root,
+        directory,
+    )
+
+    assert result.identity.repo_id == "ctx_test"
+    assert tuple(
+        item.name for item in result.files
+    ) == ("repo.meta.json",)
+
+    after = {
+        item.name: item.read_bytes()
+        for item in directory.iterdir()
+    }
+
+    assert after == before
+
+
+def test_metadata_only_with_partial_registry_is_rejected(
+    tmp_path,
+):
+    root, directory = _registry(tmp_path)
+
+    for name in REGISTRY_JSON_FILES - {
+        "repo.meta.json",
+        "module_slots.json",
+    }:
+        (directory / name).unlink()
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="missing required files",
+    ):
+        inspect_registry_for_migration(
+            root,
+            directory,
+        )
+
+
+def test_metadata_only_with_pending_transaction_is_rejected(
+    tmp_path,
+):
+    root, directory = _registry(tmp_path)
+
+    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
+        (directory / name).unlink()
+
+    (directory / "transaction.tmp").write_bytes(b"{}")
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="unfinished transaction",
+    ):
+        inspect_registry_for_migration(
+            root,
+            directory,
+        )

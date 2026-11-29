@@ -545,3 +545,93 @@ def test_relative_metadata_root_is_rejected(
             registry_root
         )
 
+
+def test_mixed_full_and_metadata_only_registry(
+    registry_root,
+    tmp_path,
+):
+    complete = _create_repository(
+        registry_root,
+        tmp_path / "complete",
+    )
+
+    metadata_only = _create_repository(
+        registry_root,
+        tmp_path / "metadata_only",
+    )
+
+    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
+        (metadata_only / name).unlink()
+
+    (metadata_only / ".lock").write_bytes(b"")
+
+    result = inventory.inspect_registry_root_for_migration(
+        registry_root
+    )
+
+    assert len(result.repositories) == 2
+
+    files_by_directory = {
+        item.directory.name: {
+            evidence.name for evidence in item.files
+        }
+        for item in result.repositories
+    }
+
+    assert files_by_directory[complete.name] == (
+        REGISTRY_JSON_FILES
+    )
+    assert files_by_directory[metadata_only.name] == {
+        "repo.meta.json"
+    }
+
+
+def test_metadata_only_identity_is_required_for_payload_match(
+    registry_root,
+    tmp_path,
+):
+    _create_repository(
+        registry_root,
+        tmp_path / "complete",
+    )
+
+    metadata_only = _create_repository(
+        registry_root,
+        tmp_path / "metadata_only",
+    )
+
+    for name in REGISTRY_JSON_FILES - {"repo.meta.json"}:
+        (metadata_only / name).unlink()
+
+    destination = tmp_path / "destination"
+
+    shutil.copytree(
+        registry_root,
+        destination,
+    )
+
+    first = inventory.inspect_registry_root_for_migration(
+        registry_root
+    )
+
+    second = inventory.inspect_registry_root_for_migration(
+        destination
+    )
+
+    assert inventory.registry_root_payload_matches(
+        first,
+        second,
+    )
+
+    shutil.rmtree(
+        destination / metadata_only.name
+    )
+
+    incomplete = inventory.inspect_registry_root_for_migration(
+        destination
+    )
+
+    assert not inventory.registry_root_payload_matches(
+        first,
+        incomplete,
+    )

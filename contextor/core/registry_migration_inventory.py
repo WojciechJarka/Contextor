@@ -173,7 +173,12 @@ def inspect_registry_for_migration(
                 "Registry contains an unfinished transaction"
             )
 
-        if not REGISTRY_JSON_FILES <= names:
+        present_json = names & REGISTRY_JSON_FILES
+
+        if present_json not in (
+            {"repo.meta.json"},
+            REGISTRY_JSON_FILES,
+        ):
             raise RegistryMigrationError(
                 "Registry is missing required files"
             )
@@ -204,7 +209,7 @@ def inspect_registry_for_migration(
         evidence = []
         payloads = {}
 
-        for name in sorted(REGISTRY_JSON_FILES):
+        for name in sorted(present_json):
             data = _read_stable_file(directory / name)
 
             try:
@@ -239,29 +244,30 @@ def inspect_registry_for_migration(
                 "Repository identity is inconsistent"
             ) from exc
 
-        for kind in ("module", "artifact"):
-            registry = payloads[f"{kind}_registry.json"]
-            forward = registry.get("path_to_id")
-            reverse = registry.get("id_to_path")
+        if present_json == REGISTRY_JSON_FILES:
+            for kind in ("module", "artifact"):
+                registry = payloads[f"{kind}_registry.json"]
+                forward = registry.get("path_to_id")
+                reverse = registry.get("id_to_path")
 
-            if not isinstance(forward, dict) or not isinstance(
-                reverse, dict
-            ):
-                raise RegistryMigrationError(
-                    f"Invalid {kind} registry mappings"
-                )
+                if not isinstance(forward, dict) or not isinstance(
+                    reverse, dict
+                ):
+                    raise RegistryMigrationError(
+                        f"Invalid {kind} registry mappings"
+                    )
 
-            if (
-                len(set(forward.values())) != len(forward)
-                or len(forward) != len(reverse)
-                or any(
-                    reverse.get(identifier) != name
-                    for name, identifier in forward.items()
-                )
-            ):
-                raise RegistryMigrationError(
-                    f"Inconsistent {kind} registry mappings"
-                )
+                if (
+                    len(set(forward.values())) != len(forward)
+                    or len(forward) != len(reverse)
+                    or any(
+                        reverse.get(identifier) != name
+                        for name, identifier in forward.items()
+                    )
+                ):
+                    raise RegistryMigrationError(
+                        f"Inconsistent {kind} registry mappings"
+                    )
 
         for item in evidence:
             current = _read_stable_file(
