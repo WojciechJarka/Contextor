@@ -135,6 +135,93 @@ def test_single_file_state_only__cancellation_respects_commit_boundary(
     assert cancelled_callbacks
 
 
+@pytest.mark.parametrize("cancel_before_commit", [True, False])
+def test_single_file_fallback__cancellation_respects_commit_boundary(
+    sample_repo, isolated_dirs, monkeypatch, cancel_before_commit
+):
+    import json
+    import contextor.core.api.facade as facade_module
+    from contextor.core.errors import AnalysisCancelled
+
+    target = sample_repo / "core" / "alpha.py"
+
+    cancelled = False
+    hydration_calls = []
+    index_calls = []
+    writes = []
+    cancelled_callbacks = []
+
+    original_index = facade_module.build_index
+    original_save = facade_module.save_single_file_report
+    original_boundary = facade_module._StagedProgress.enter_non_cancellable_phase
+
+    def unavailable_state(*args, **kwargs):
+        return None
+
+    def unavailable_engine(*args, **kwargs):
+        hydration_calls.append(True)
+        return None
+
+    def observed_index(*args, **kwargs):
+        index_calls.append(True)
+        return original_index(*args, **kwargs)
+
+    def observed_boundary(self):
+        nonlocal cancelled
+        if cancel_before_commit:
+            cancelled = True
+        return original_boundary(self)
+
+    def observed_save(*args, **kwargs):
+        nonlocal cancelled
+        result = original_save(*args, **kwargs)
+        writes.append(True)
+        if not cancel_before_commit:
+            cancelled = True
+        return result
+
+    def progress_callback(*args):
+        if cancelled:
+            cancelled_callbacks.append(args)
+            return False
+        return True
+
+    monkeypatch.setattr(
+        facade_module, "resolve_authoritative_repository_state", unavailable_state
+    )
+    monkeypatch.setattr(facade_module, "hydrate_repository_engine", unavailable_engine)
+    monkeypatch.setattr(facade_module, "build_index", observed_index)
+    monkeypatch.setattr(
+        facade_module._StagedProgress,
+        "enter_non_cancellable_phase",
+        observed_boundary,
+    )
+    monkeypatch.setattr(facade_module, "save_single_file_report", observed_save)
+
+    if cancel_before_commit:
+        with pytest.raises(AnalysisCancelled):
+            ContextorFacade.analyze_single_file(
+                str(target),
+                str(sample_repo),
+                progress_callback=progress_callback,
+            )
+        assert writes == []
+    else:
+        output = ContextorFacade.analyze_single_file(
+            str(target),
+            str(sample_repo),
+            progress_callback=progress_callback,
+        )
+        assert len(writes) == 2
+        report = json.loads(Path(output).read_text(encoding="utf-8"))
+        assert report["module_name"] == "core.alpha"
+        assert report["module_id"]
+
+    assert hydration_calls == [True]
+    assert index_calls
+    assert cancelled_callbacks
+
+
 def test_single_file_changed_target_falls_back_to_incremental_engine(
     sample_repo, isolated_dirs, monkeypatch
 ):

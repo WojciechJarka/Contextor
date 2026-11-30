@@ -294,6 +294,64 @@ def test_layer_analysis__cancellation_respects_commit_boundary(
     assert cancelled_callbacks
 
 
+@pytest.mark.parametrize("operation", ["layer", "single_file"])
+def test_scoped_analysis__lease_cancellation_prevents_execution(
+    sample_repo, isolated_dirs, monkeypatch, operation
+):
+    from contextor.core.api.facade import ContextorFacade
+    from contextor.core.analysis.full_analysis_lease import (
+        acquire_full_analysis,
+        release_full_analysis,
+    )
+
+    cancellation_checks = []
+
+    def is_cancelled():
+        cancellation_checks.append(True)
+        return True
+
+    def unexpected_execution(*args, **kwargs):
+        pytest.fail("Scoped analysis entered execution after cancellation.")
+
+    monkeypatch.setattr(
+        ContextorFacade,
+        "_analyze_layer_uncoordinated",
+        staticmethod(unexpected_execution),
+    )
+    monkeypatch.setattr(
+        ContextorFacade,
+        "_analyze_single_file_uncoordinated",
+        staticmethod(unexpected_execution),
+    )
+
+    with pytest.raises(AnalysisCancelled):
+        if operation == "layer":
+            ContextorFacade.analyze_layer(
+                str(sample_repo),
+                str(sample_repo / "core"),
+                is_cancelled=is_cancelled,
+            )
+        else:
+            ContextorFacade.analyze_single_file(
+                str(sample_repo / "core" / "alpha.py"),
+                str(sample_repo),
+                is_cancelled=is_cancelled,
+            )
+
+    assert cancellation_checks
+
+    lease = acquire_full_analysis(
+        sample_repo,
+        owner="test_after_cancellation",
+        writer_kind="scoped_analysis",
+        timeout=0.0,
+    )
+    try:
+        assert lease is not None
+    finally:
+        release_full_analysis(lease)
+
+
 def test_checkpoint_is_a_noop_without_a_callback():
     checkpoint(None, "working")
 
