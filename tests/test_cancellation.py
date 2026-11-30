@@ -82,6 +82,35 @@ def test_staged_progress_does_not_swallow_callback_failure():
         progress.enter_non_cancellable_phase()
 
 
+def test_staged_progress_commit_boundary_is_idempotent():
+    from contextor.core.api.facade import _StagedProgress
+
+    cancelled = False
+    calls = []
+
+    def callback(*args):
+        calls.append(args)
+        return not cancelled
+
+    progress = _StagedProgress(callback, total_stages=2)
+    progress.begin("Preparing")
+    progress.enter_non_cancellable_phase()
+
+    cancelled = True
+    previous_count = len(calls)
+
+    progress.enter_non_cancellable_phase()
+
+    assert len(calls) == previous_count
+
+    items = progress.begin("Finalizing")
+    checkpoint(items, "Writing result", 0, 1)
+    progress.finish()
+
+    assert len(calls) == previous_count + 3
+    assert calls[-1][0] == calls[-1][1]
+
+
 def test_checkpoint_is_a_noop_without_a_callback():
     checkpoint(None, "working")
 

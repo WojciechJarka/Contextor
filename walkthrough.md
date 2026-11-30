@@ -1,18 +1,18 @@
-# A04-I1 — DIRECT_EVIDENCE
+# A05-I1 — DIRECT_EVIDENCE
 
 ## Findings / action
 
-`contextor/core/api/facade.py:511-548` przed zmianą podnosił `AnalysisCancelled` przy `progress.begin`, gdy callback zwracał `False`. `ContextorFacade.analyze_project` sprawdza fingerprinty plików w `:1594-1624`, po czym wywołuje trwałe `save_engine_state :1627-1637`, LIVE publish w `:1688-1707` i jeszcze `progress.begin("Finalizing analysis") :1834`. Zatem anulowanie przez `False` przy finalizacji mogło zostać zgłoszone po skutecznym commit/publish. Przed zapisem dodano jednorazowy checkpoint, który jeszcze może anulować; po jego przejściu `_StagedProgress` nadal wywołuje callback, lecz nie interpretuje jego `False` jako anulowania. Wyjątek callbacka nadal propaguje. Skalowanie, numeracja i istniejące końcowe wywołania pozostały bez zmian.
+Źródłowe anchory przed zmianą: `contextor/core/api/facade.py:2073-2074` zaczynał zapis layer bundle po `progress.begin`, `:2243-2244` wykonywał `hydrated.engine.update_file` po `checkpoint`, a `:2368-2369` zapisywał pierwszy JSON single-file po nadaniu `module_name`. Dodano dokładnie trzy wywołania istniejącego `progress.enter_non_cancellable_phase()` w tych miejscach. W hydrated ścieżka przekracza granicę przed mutacją silnika/LIVE publish; w state-only i fallback przekracza ją przed pierwszym zapisem JSON. Ponowne wywołanie w hydrated korzysta z idempotentności metody (`facade.py:518-527` po A04-I1). Callbacki i finalizacja pozostały bez zmian.
 
-**Granica semantyczna:** ochrona dotyczy anulowania sygnalizowanego wartością `False` przez callback `_StagedProgress`. Nie neutralizuje wyjątków rzuconych przez callback ani błędów zapisu/publikacji. Nie zmieniono ścieżek layer/single-file, statusów MCP, lease, receiptów ani shutdownu. Checkpoint jest po walidacji źródeł i bezpośrednio przed `save_engine_state`; istniejące wcześniejsze zapisy raportów z `execute_global_pipeline` nie są objęte tą granicą.
+**Semantyczna granica:** `_StagedProgress` po wejściu w tę fazę nadal wywołuje callback, lecz jego `False` nie przerywa dalszego przebiegu. Wyjątek callbacka nadal może przerwać analizę po efektach; ta zmiana nie obiecuje atomowości raportów ani LIVE. Sam `execute_layer_pipeline` może zapisać wyniki po granicy; szczegółowej atomowości wewnątrz tej funkcji tutaj nie certyfikowano.
 
-## Tests / evidence
+## Test / MCP
 
-`\.venv\Scripts\python.exe -m pytest -q tests/test_cancellation.py tests/test_full_analysis_coordination.py::test_cancellation_during_wait tests/test_full_analysis_coordination.py::test_admission_cancellation_does_not_leak_locks tests/test_full_analysis_coordination.py::test_lease_is_held_during_publication tests/test_full_analysis_coordination.py::test_full_facade_acknowledges_already_installed_under_writer_lease tests/test_full_analysis_source_fingerprint_atomicity.py tests/test_async_publication_receipt.py` — **26 passed**, exit 0. Nowe testy obejmują odmowę przed commit, dalsze callbacki i brak anulowania po commit oraz propagację wyjątku callbacka. `git diff --check` dla zmienionych plików: exit 0.
+Uruchomiono `\.venv\Scripts\python.exe -m pytest -q tests/test_cancellation.py tests/test_live_single_file_reuse.py tests/test_layer_state_only_hydration.py tests/test_mcp_regressions.py::test_single_file_report_is_written_end_to_end tests/test_mcp_regressions.py::test_layer_isolation_addresses_nested_dotted_and_path_layers tests/test_full_analysis_coordination.py::test_scoped_facade_releases_lease_after_report_failure tests/test_full_analysis_coordination.py::test_scoped_facade_releases_lease_after_success`: **33 passed**, exit 0; 2 ostrzeżenia deprecation z FastMCP/Authlib. Test idempotentności potwierdza brak dodatkowego callbacka na ponownej granicy oraz dalsze trzy callbacki mimo `False`. Pozostałe testy obejmują state-only, zmianę pliku z hydrated engine, fallback/report i realną ścieżkę publikacji LIVE. `git diff --check` dla zmienionych plików: exit 0.
 
-Contextor MCP `get_symbol_implementation` początkowo zwrócił `stale_source`, revision 18, `workspace_sync=out_of_sync`; późniejszy selektywny odczyt obu zmienionych symboli zwrócił `resolved`, revision 20, `workspace_sync=verified` (`_StagedProgress` linie 506–561; `ContextorFacade.analyze_project` 571–1860). To dowodzi zgodności source z aktualną kanoniczną migawką tego pliku, nie załadowania kodu przez już działający serwer MCP. Nie wykonano FULL scan ani restartu backendu.
+Contextor MCP `get_symbol_implementation` dla obu zmienionych funkcji początkowo zwrócił `stale_source`, revision 20, `workspace_sync=out_of_sync`; po synchronizacji selektywny ponowny odczyt zwrócił `resolved`, revision 21, `workspace_sync=verified`: `_analyze_layer_uncoordinated` linie 1898–2098, `_analyze_single_file_uncoordinated` 2148–2452. To potwierdza stan source, nie runtime adoption przez bieżący proces MCP. Restartu nie wykonano.
 
-**DIRECT_EVIDENCE:** source, test output i MCP freshness. **CODE_PATH_PROVED:** `False` z końcowego `progress.begin` po granicy nie podnosi `AnalysisCancelled`. **CONTRACT_PROVED:** wybrane focused testy; brak testu end-to-end z anulowaniem dokładnie po skutecznym realnym publish. **UNKNOWN:** runtime adoption w działającym procesie, skutki uboczne wyjątków callbacka po commit. Zmiana facade wymaga reloadu runtime przed certyfikacją zachowania działającego MCP. Następny etap po `proceduj`.
+**DIRECT_EVIDENCE:** aktualne anchory, wynik testów i freshness MCP. **CODE_PATH_PROVED:** granice następują przed wskazanymi efektami. **CONTRACT_PROVED:** focused testy ścieżek i test idempotentności. **UNKNOWN:** zachowanie po wyjątku callbacka po granicy oraz przyjęcie nowego facade przez istniejący backend. Zmiana facade wymaga reloadu runtime przed certyfikacją bieżącego procesu. Następny etap tylko po `proceduj`.
 
 `FILES_CHANGED` (poza walkthrough.md):
 
@@ -23,64 +23,42 @@ Contextor MCP `get_symbol_implementation` początkowo zwrócił `stale_source`, 
 
 ```diff
 diff --git a/contextor/core/api/facade.py b/contextor/core/api/facade.py
-index 6432926..85e9ad4 100644
+index 85e9ad4..d45396c 100644
 --- a/contextor/core/api/facade.py
 +++ b/contextor/core/api/facade.py
-@@ -514,6 +514,16 @@ class _StagedProgress:
-         self._current_stage = 0
-         self._label = "Preparing analysis"
-         self._log = log
-+        self._cancellation_enabled = True
-+
-+    def enter_non_cancellable_phase(self) -> None:
-+        if not self._cancellation_enabled:
-+            return
-+
-+        if not self._emit(0.0, self._label):
-+            raise AnalysisCancelled()
-+
-+        self._cancellation_enabled = False
- 
-     def begin(self, label: str):
-         """Start a stage and return its bounded item-level progress callback."""
-@@ -545,7 +555,10 @@ class _StagedProgress:
-         total = self._total_stages * self._SCALE
-         message = f"Step {self._current_stage}/{self._total_stages}: {self._label} — {detail}"
-         result = self._callback(completed, total, message)
--        return result is not False
-+        return (
-+            not self._cancellation_enabled
-+            or result is not False
-+        )
- 
- 
- class ContextorFacade:
-@@ -1623,6 +1636,7 @@ class ContextorFacade:
-                         f"{module_id}"
-                     )
- 
+@@ -2071,6 +2071,7 @@ class ContextorFacade:
+         from contextor.core.reporting_engine.io_manager import write_layer_reports
+         
+         progress.begin("Writing layer report bundle")
++        progress.enter_non_cancellable_phase()
+         execute_layer_pipeline(
+             repo_name,
+             layer_name,
+@@ -2241,6 +2242,7 @@ class ContextorFacade:
+                 "Refreshing selected file in LIVE context"
+             )
+             checkpoint(update_progress, f"Refreshing {file.name}", 0, 1)
 +            progress.enter_non_cancellable_phase()
-             component_started = time.monotonic()
-             meta = save_engine_state(
-                 state,
+             update_result = hydrated.engine.update_file(str(file))
+             if update_result.status in {"SYNTAX_ERROR", "ERROR"}:
+                 location = ""
+@@ -2366,6 +2368,7 @@ class ContextorFacade:
+             progress_callback=progress.items,
+         )
+         compact_report["module_name"] = report["module_name"]
++        progress.enter_non_cancellable_phase()
+         save_single_file_report(compact_report, output)
+         snapshot_dir = output_dir() / f"{Path(repo_root).resolve().name}_{datestamp}"
+         snapshot_json = snapshot_dir / f"single_{slug}.json"
 diff --git a/tests/test_cancellation.py b/tests/test_cancellation.py
-index fa35633..3b6317c 100644
+index 3b6317c..46b668b 100644
 --- a/tests/test_cancellation.py
 +++ b/tests/test_cancellation.py
-@@ -35,6 +35,53 @@ def test_checkpoint_raises_when_cancelled():
-         checkpoint(lambda *_: False, "working")
+@@ -82,6 +82,35 @@ def test_staged_progress_does_not_swallow_callback_failure():
+         progress.enter_non_cancellable_phase()
  
  
-+def test_staged_progress_rejects_cancellation_before_commit():
-+    from contextor.core.api.facade import _StagedProgress
-+
-+    progress = _StagedProgress(lambda *_: False, total_stages=2)
-+
-+    with pytest.raises(AnalysisCancelled):
-+        progress.enter_non_cancellable_phase()
-+
-+
-+def test_staged_progress_preserves_progress_after_commit():
++def test_staged_progress_commit_boundary_is_idempotent():
 +    from contextor.core.api.facade import _StagedProgress
 +
 +    cancelled = False
@@ -92,30 +70,21 @@ index fa35633..3b6317c 100644
 +
 +    progress = _StagedProgress(callback, total_stages=2)
 +    progress.begin("Preparing")
-+
 +    progress.enter_non_cancellable_phase()
 +
 +    cancelled = True
 +    previous_count = len(calls)
 +
++    progress.enter_non_cancellable_phase()
++
++    assert len(calls) == previous_count
++
 +    items = progress.begin("Finalizing")
-+    assert items(1, 2, "item") is True
++    checkpoint(items, "Writing result", 0, 1)
 +    progress.finish()
 +
 +    assert len(calls) == previous_count + 3
 +    assert calls[-1][0] == calls[-1][1]
-+
-+
-+def test_staged_progress_does_not_swallow_callback_failure():
-+    from contextor.core.api.facade import _StagedProgress
-+
-+    def callback(*args):
-+        raise RuntimeError("callback failed")
-+
-+    progress = _StagedProgress(callback, total_stages=2)
-+
-+    with pytest.raises(RuntimeError, match="callback failed"):
-+        progress.enter_non_cancellable_phase()
 +
 +
  def test_checkpoint_is_a_noop_without_a_callback():

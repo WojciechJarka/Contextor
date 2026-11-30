@@ -2071,6 +2071,7 @@ class ContextorFacade:
         from contextor.core.reporting_engine.io_manager import write_layer_reports
         
         progress.begin("Writing layer report bundle")
+        progress.enter_non_cancellable_phase()
         execute_layer_pipeline(
             repo_name,
             layer_name,
@@ -2241,6 +2242,7 @@ class ContextorFacade:
                 "Refreshing selected file in LIVE context"
             )
             checkpoint(update_progress, f"Refreshing {file.name}", 0, 1)
+            progress.enter_non_cancellable_phase()
             update_result = hydrated.engine.update_file(str(file))
             if update_result.status in {"SYNTAX_ERROR", "ERROR"}:
                 location = ""
@@ -2366,6 +2368,7 @@ class ContextorFacade:
             progress_callback=progress.items,
         )
         compact_report["module_name"] = report["module_name"]
+        progress.enter_non_cancellable_phase()
         save_single_file_report(compact_report, output)
         snapshot_dir = output_dir() / f"{Path(repo_root).resolve().name}_{datestamp}"
         snapshot_json = snapshot_dir / f"single_{slug}.json"
