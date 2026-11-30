@@ -7,6 +7,9 @@ from dataclasses import replace
 
 import pytest
 
+from contextor.core.live_state.store import read_metadata
+from contextor.core.paths import repo_cache_dir
+
 import contextor.core.api.facade as facade_module
 import contextor.core.analysis.state_manager as state_manager
 import contextor.core.cycle_semantics.original_worker_preparation as preparation_module
@@ -186,6 +189,16 @@ def test_t10_unavailable_preview_persists_ordinary_full(
             (root / "a.py").write_bytes(b"import b\nvalue = 300\n")
         return original(*args, **kwargs)
     monkeypatch.setattr(facade_module, "index_repository", changed)
+    if failure == "drift":
+        with pytest.raises(
+            RuntimeError,
+            match=r"^Source changed during full analysis: a$",
+        ):
+            _full(root, preview=True, partial=True)
+
+        assert read_metadata(repo_cache_dir(root)) is None
+        return
+
     result = _full(root, preview=True, partial=True)
     assert result.cycle_source_preparation_preview.status == "UNAVAILABLE"
     state, metadata = _persisted(root)

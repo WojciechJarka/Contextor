@@ -194,22 +194,25 @@ def test_provider_preserves_dynamic_configuration(
 
 
 def test_resolver_preserves_default_location(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
-    from pathlib import Path
-
     monkeypatch.delenv(
         "CONTEXTOR_REGISTRY_DIR",
         raising=False,
     )
 
-    expected = (
-        Path(repository_storage.__file__)
-        .resolve()
-        .parents[2]
-        / ".contextor"
-        / "repositories"
-    )
+    if os.name == "nt":
+        expected = tmp_path / "private-registry"
+        monkeypatch.setattr(
+            repository_storage,
+            "_ensure_default_windows_registry_root",
+            lambda: expected,
+        )
+    else:
+        expected = (
+            repository_storage
+            ._legacy_installation_registry_path()
+        )
 
     assert (
         repository_storage
@@ -476,22 +479,30 @@ def test_migration_path_preserves_parent_components(
 
 
 def test_migration_default_preserves_lexical_location(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
-    from pathlib import Path
-
     monkeypatch.delenv(
         "CONTEXTOR_REGISTRY_DIR",
         raising=False,
     )
 
-    expected = (
-        Path(repository_storage.__file__)
-        .absolute()
-        .parents[2]
-        / ".contextor"
-        / "repositories"
-    )
+    if os.name == "nt":
+        expected = tmp_path / "private-registry"
+        monkeypatch.setattr(
+            repository_storage,
+            "_default_windows_registry_path",
+            lambda: expected,
+        )
+        monkeypatch.setattr(
+            repository_storage,
+            "_assert_legacy_registry_reset",
+            lambda: None,
+        )
+    else:
+        expected = (
+            repository_storage
+            ._legacy_installation_registry_path()
+        )
 
     assert (
         repository_storage

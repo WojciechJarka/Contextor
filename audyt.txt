@@ -1,8 +1,9 @@
 Proceduj:
-1. Albo discovery.
-2. Albo DOSŁOWNE (!!!) implementacje - a nie ogólniki pod pozorem implementacji.
-3. Albo finalne PASS jeśli zagadnienie jest zakończone.
-4. NIE HARDKODUJ !!!
+1. Albo discovery codexem (contextor / grep).
+2. Albo czytaj kod na github.
+3. Albo DOSŁOWNE (!!!) implementacje - a nie ogólniki pod pozorem implementacji.
+4. Albo finalne PASS jeśli zagadnienie jest zakończone.
+5. NIE HARDKODUJ !!!
 
 
 ***********************************************************
@@ -66,7 +67,7 @@ hipoteza do sprawdzenia i ewentualnej naprawy (moze być częściowo lub całkow
 
 
 
-17Lokalna autoryzacja IPC i uprawnienia środowiskaGranica zaufania do oceny przed dystrybucjąR6 wykazał brak osobnego per-operation owner check dla uwierzytelnionego publish. Standardowy committed reader chroni instalację arbitralnego request.state, ale ACL pliku authkey i zapisu committed store nie zostały zbadane. To nie jest potwierdzona podatność.
+
 
 
 

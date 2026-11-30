@@ -6,6 +6,9 @@ from dataclasses import replace
 
 import pytest
 
+from contextor.core.live_state.store import read_metadata
+from contextor.core.paths import repo_cache_dir
+
 import contextor.core.api.facade as facade_module
 import contextor.core.analysis.state_manager as state_manager
 import contextor.core.cycle_semantics.original_worker_preparation as preparation_module
@@ -269,16 +272,13 @@ def test_t08_source_drift_persists_without_receipt(
         drifted,
     )
 
-    result = _full(root, publication=True)
-    state, metadata = _persisted(root)
+    with pytest.raises(
+        RuntimeError,
+        match=r"^Source changed during full analysis: pkg\.child$",
+    ):
+        _full(root, publication=True)
 
-    assert result.cycle_source_preparation_preview.status == "UNAVAILABLE"
-    assert result.cycle_source_preparation_preview.reason == (
-        "VERIFY_REINDEX_SOURCE_CHANGED"
-    )
-
-    assert state.cycle_optional_source_publication is None
-    assert not _verified(state, metadata)
+    assert read_metadata(repo_cache_dir(root)) is None
 
 
 def test_t09_forged_manifest_not_forwarded(

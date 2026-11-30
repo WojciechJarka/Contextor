@@ -1,3 +1,49 @@
+2026-11-29 — Windows Registry Security and Runtime Integrity
+
+Added
+
+Introduced a private, per-user repository identity registry on Windows, with protected NTFS access control lists (ACLs) and strict validation of existing directories.
+
+Added process-level admission and interprocess locking to coordinate registry access and prevent conflicting runtime and migration operations.
+
+Added secure registry migration infrastructure with explicit authorization, payload integrity verification, and validated routing.
+
+Strengthened IPC credential protection using Windows DPAPI and authenticated communication between runtime components.
+
+Changed
+
+Moved the default Windows repository registry location outside the Contextor installation directory, resolving it from the current process user's Windows security token.
+
+Centralized registry location resolution while preserving explicit configuration overrides.
+
+Strengthened failure handling for invalid registry permissions, conflicting routing, malformed credentials, and inconsistent identity state.
+
+Disabled automatic cache deletion when ownership or disposal authority cannot be reliably established.
+
+Updated the Desktop GUI to recognize equivalent Windows repository paths when refreshing the displayed repository identity.
+
+Fixed
+
+Prevented unauthorized standard Windows users from modifying repository identity data through permissive installation-directory permissions.
+
+Prevented silent fallback to untrusted registry locations.
+
+Fixed the Desktop GUI displaying Repo ID: unregistered when equivalent repository paths used different directory separators.
+
+Verification
+
+Completed a clean repository analysis after resetting historical registry data, caches, and snapshots.
+
+Verified consistency between repository identity, committed analysis generation, canonical LIVE state, and MCP index consumption.
+
+Confirmed successful retrieval of symbols, implementations, and dependency information from the newly generated canonical model.
+
+Passed targeted security, integration, and GUI regression tests.
+
+Completed the final engineering integration audit with no confirmed blocking defects.
+
+Security scope: Protection is designed against unauthorized access by other standard Windows users. Administrative privileges, SYSTEM, and malicious code running under the same user account remain outside the established threat model.
+
 ## 2026-11-27
 
 Canonical State and Dependency Graph Integrity

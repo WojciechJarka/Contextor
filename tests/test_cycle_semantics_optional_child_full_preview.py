@@ -4,6 +4,9 @@ from dataclasses import replace
 
 import pytest
 
+from contextor.core.live_state.store import read_metadata
+from contextor.core.paths import repo_cache_dir
+
 import contextor.core.api.facade as facade_module
 
 from contextor.core.api.facade import ContextorFacade
@@ -222,22 +225,17 @@ def test_optional_source_drift_fails_closed(
         facade_module, "index_repository", drifted
     )
 
-    result = _run(
-        root,
-        cycle_source_preparation_preview=True,
-        cycle_source_selection="OPTIONAL_NAMED_CHILDREN",
-    )
+    with pytest.raises(
+        RuntimeError,
+        match=r"^Source changed during full analysis: pkg\.child$",
+    ):
+        _run(
+            root,
+            cycle_source_preparation_preview=True,
+            cycle_source_selection="OPTIONAL_NAMED_CHILDREN",
+        )
 
-    preview = result.cycle_source_preparation_preview
-
-    assert preview.status == "UNAVAILABLE"
-    assert preview.reason == "VERIFY_REINDEX_SOURCE_CHANGED"
-    assert preview.manifest is None
-    assert preview.source_selection == "OPTIONAL_NAMED_CHILDREN"
-
-    state, _ = _persisted(root)
-    assert state.cycle_source_publication is None
-    assert state.cycle_partial_source_publication is None
+    assert read_metadata(repo_cache_dir(root)) is None
 
 
 def test_optional_import_graph_drift_fails_closed(
@@ -257,22 +255,17 @@ def test_optional_import_graph_drift_fails_closed(
         facade_module, "index_repository", drifted
     )
 
-    result = _run(
-        root,
-        cycle_source_preparation_preview=True,
-        cycle_source_selection="OPTIONAL_NAMED_CHILDREN",
-    )
+    with pytest.raises(
+        RuntimeError,
+        match=r"^Source changed during full analysis: pkg\.child$",
+    ):
+        _run(
+            root,
+            cycle_source_preparation_preview=True,
+            cycle_source_selection="OPTIONAL_NAMED_CHILDREN",
+        )
 
-    preview = result.cycle_source_preparation_preview
-
-    assert preview.status == "UNAVAILABLE"
-    assert preview.reason == "VERIFY_REINDEX_GRAPH_CHANGED"
-    assert preview.manifest is None
-    assert preview.source_selection == "OPTIONAL_NAMED_CHILDREN"
-
-    state, _ = _persisted(root)
-    assert state.cycle_source_publication is None
-    assert state.cycle_partial_source_publication is None
+    assert read_metadata(repo_cache_dir(root)) is None
 
 
 def test_legacy_default_source_selection_unchanged(

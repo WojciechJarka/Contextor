@@ -239,19 +239,13 @@ def test_p1d2f_t05_second_pass_source_drift_rejected(
         drifted,
     )
 
-    _, result = _full(root, preview=True)
+    with pytest.raises(
+        RuntimeError,
+        match=r"^Source changed during full analysis: helper$",
+    ):
+        _full(root, preview=True)
 
-    prepared = result.cycle_source_preparation_preview
-
-    assert prepared.status == "UNAVAILABLE"
-    assert prepared.reason == (
-        "VERIFY_REINDEX_SOURCE_CHANGED"
-    )
-    assert prepared.manifest is None
-    assert prepared.source_modules == ()
-
-    state = _stored(root)
-    assert state.cycle_source_publication is None
+    assert read_metadata(repo_cache_dir(root)) is None
 
 
 def test_p1d2f_t06_second_pass_exception_fails_closed(

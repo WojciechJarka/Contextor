@@ -281,20 +281,17 @@ def test_p1d2i_t08_second_pass_source_drift_not_published(
         drifted,
     )
 
-    result = _run(
-        root,
-        preview=True,
-        publication=True,
-    )
+    with pytest.raises(
+        RuntimeError,
+        match=r"^Source changed during full analysis: helper$",
+    ):
+        _run(
+            root,
+            preview=True,
+            publication=True,
+        )
 
-    preview = result.cycle_source_preparation_preview
-
-    assert preview.status == "UNAVAILABLE"
-    assert preview.reason == "VERIFY_REINDEX_SOURCE_CHANGED"
-    assert preview.manifest is None
-
-    state, _metadata = _persisted(root)
-    assert state.cycle_source_publication is None
+    assert read_metadata(repo_cache_dir(root)) is None
 
 
 def test_p1d2i_t09_invalid_manifest_rejects_store_commit(
