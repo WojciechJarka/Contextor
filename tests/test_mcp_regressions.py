@@ -1063,7 +1063,14 @@ def test_analysis_job_preserves_live_publish_timeout_status(tmp_path, monkeypatc
     asyncio.run(scenario())
 
 
-def test_analysis_status_marks_previous_server_job_interrupted(tmp_path):
+def test_analysis_status_marks_previous_server_job_interrupted(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("dead", None, None),
+    )
     repo = tmp_path / "repo"
     repo.mkdir()
     job_id = "a" * 32
@@ -1080,7 +1087,7 @@ def test_analysis_status_marks_previous_server_job_interrupted(tmp_path):
             "completed_at": None,
             "message": "Analysis started.",
             "error": None,
-            "owner_pid": -1,
+            "owner_pid": os.getpid() + 100000,
         },
     )
 
@@ -2735,6 +2742,130 @@ def _real_local_update_fixture(root, monkeypatch):
     return engine
 
 
+@pytest.mark.parametrize("relative_target", [False, True])
+def test_mcp_update_file_rejects_external_target_before_engine_initialization(
+    tmp_path, monkeypatch, relative_target
+):
+    from contextor.mcp.tools.update_file import update_file
+
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    outside = tmp_path / "outside.py"
+    outside.write_text("value = 1\n", encoding="utf-8")
+
+    requested_path = (
+        os.path.relpath(outside, root)
+        if relative_target
+        else str(outside)
+    )
+
+    def unexpected_initialization(*args, **kwargs):
+        pytest.fail(
+            "Engine initialization must not run for an external target."
+        )
+
+    monkeypatch.setattr(
+        mcp_runtime,
+        "get_or_init_engine",
+        unexpected_initialization,
+    )
+
+    result = json.loads(
+        update_file(str(root), requested_path)
+    )
+
+    assert result["status"] == "ERROR"
+    assert result["file_path"] == str(outside.resolve())
+    assert result["error"]
+
+
+@pytest.mark.parametrize("target_exists", [False, True])
+def test_mcp_update_file_internal_target_preserves_no_session(
+    tmp_path, monkeypatch, target_exists
+):
+    from contextor.mcp.tools.update_file import update_file
+
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    target = root / "module.py"
+
+    if target_exists:
+        target.write_text("value = 1\n", encoding="utf-8")
+
+    observed_roots = []
+
+    def no_engine(requested_root):
+        observed_roots.append(requested_root)
+        return None
+
+    monkeypatch.setattr(
+        mcp_runtime,
+        "get_or_init_engine",
+        no_engine,
+    )
+
+    result = json.loads(
+        update_file(str(root), str(target))
+    )
+
+    assert observed_roots == [root.resolve()]
+
+    assert result == {
+        "status": "NO_SESSION",
+        "file_path": str(target.resolve()),
+        "error": (
+            "Run analyze_project first to initialize the session."
+        ),
+    }
+
+
+def test_mcp_update_file_rejects_unknown_fields_before_initialization(
+    tmp_path, monkeypatch
+):
+    from contextor.mcp.tools.update_file import (
+        _UpdateFileResult,
+        update_file,
+    )
+
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    target = root / "module.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+
+    def unexpected_initialization(*args, **kwargs):
+        pytest.fail(
+            "Invalid projection must be rejected before "
+            "engine initialization."
+        )
+
+    monkeypatch.setattr(
+        mcp_runtime,
+        "get_or_init_engine",
+        unexpected_initialization,
+    )
+
+    unsupported = "unsupported_test_field"
+
+    result = json.loads(
+        update_file(
+            str(root),
+            str(target),
+            fields=["status", unsupported],
+        )
+    )
+
+    assert result == {
+        "error": "Unsupported fields for update_file",
+        "unknown_fields": [unsupported],
+        "allowed_fields": sorted(
+            _UpdateFileResult.__annotations__
+        ),
+    }
+
+
 def test_update_file_marks_running_mcp_server_as_requiring_restart(tmp_path, monkeypatch):
     repo = tmp_path.resolve()
     server_path = repo / "mcp_server.py"
@@ -2830,12 +2961,20 @@ def test_mcp_update_file_shapes_affected_modules_compact_full_and_fields(tmp_pat
         "truncated": True,
         "items": ["consumer_a", "consumer_b"],
     }
+    assert full["runtime_restart_required"] is False
+    assert "runtime_state" not in full
+    assert "runtime_warning" not in full
 
     filtered = json.loads(
         mcp_server.update_file.fn(
             repo_path=str(tmp_path),
             file_path=str(target),
-            fields=["status", "affected_modules"],
+            fields=[
+                "status",
+                "affected_modules",
+                "runtime_state",
+                "runtime_warning",
+            ],
         )
     )
     assert set(filtered.keys()) == {"status", "affected_modules"}
@@ -3433,8 +3572,20 @@ def test_mcp_worker_preserves_pool_policy_and_restores_environment(
     calls = []
 
     def fake_analysis(
-        file_path, repo_path, log=None, additional_excludes=None
+        file_path,
+        repo_path,
+        log=None,
+        progress_callback=None,
+        additional_excludes=None,
+        *,
+        is_cancelled=None,
     ):
+        assert progress_callback is (
+            analysis_jobs._analysis_progress_callback
+        )
+        assert is_cancelled is (
+            analysis_jobs._analysis_shutdown_requested
+        )
         calls.append(
             (
                 file_path,

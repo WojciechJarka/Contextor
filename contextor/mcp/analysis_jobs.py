@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from contextor import mcp_process_registry
 from contextor.core.analysis.full_analysis_coordinator import run_full_analysis_exclusive
 from contextor.core.api.facade import ContextorFacade
 from contextor.core.errors import AnalysisCancelled
@@ -167,8 +168,117 @@ def _is_current_process_analysis_task_active(job_id: str) -> bool:
         return task is not None and task.is_alive()
 
 
+def _analysis_job_interruption(job: dict) -> tuple[str, str] | None:
+    owner_pid = job.get("owner_pid")
+
+    if type(owner_pid) is not int or owner_pid <= 0:
+        return None
+
+    if mcp_process_registry.sys_platform_is_windows():
+        owner_state = mcp_process_registry.classify_registered_windows_process(
+            {
+                "pid": owner_pid,
+                "creation_time": job.get("owner_creation_time"),
+                "executable": job.get("owner_executable"),
+            }
+        )
+    else:
+        probe = mcp_process_registry.probe_process_identity(owner_pid)
+        owner_state = "DEAD" if probe.state == "dead" else "UNKNOWN"
+
+    if owner_state == "DEAD":
+        return (
+            "owner_process_changed",
+            "The process that owned this analysis job is no longer active.",
+        )
+
+    if owner_state == "IDENTITY_MISMATCH":
+        return (
+            "owner_process_changed",
+            "The recorded owner process identity no longer matches.",
+        )
+
+    if owner_pid == os.getpid():
+        if not _is_current_process_analysis_task_active(
+            str(job.get("job_id") or "")
+        ):
+            return (
+                "worker_not_active",
+                "The analysis worker for this job is no longer active.",
+            )
+
+    return None
+
+
+def _reconcile_analysis_job(root: Path, job: dict) -> dict:
+    if job.get("status") not in {"queued", "running"}:
+        return job
+
+    job_id = str(job.get("job_id") or "")
+
+    with _analysis_job_lock:
+        current = _read_analysis_job(root, job_id)
+
+        if not isinstance(current, dict):
+            return job
+
+        if current.get("status") not in {"queued", "running"}:
+            return current
+
+        interruption = _analysis_job_interruption(current)
+
+        if interruption is None:
+            return current
+
+        latest = _read_analysis_job(root, job_id)
+
+        if not isinstance(latest, dict):
+            return current
+
+        if latest.get("status") not in {"queued", "running"}:
+            return latest
+
+        identity_fields = (
+            "job_id",
+            "owner_pid",
+            "owner_creation_time",
+            "owner_executable",
+        )
+
+        if any(
+            latest.get(field) != current.get(field)
+            for field in identity_fields
+        ):
+            return latest
+
+        interruption_error, interruption_message = interruption
+
+        reconciled = {
+            **latest,
+            "status": "interrupted",
+            "completed_at": _utc_now(),
+            "message": interruption_message,
+            "error": interruption_error,
+        }
+
+        try:
+            _write_analysis_job(root, reconciled)
+        except OSError as exc:
+            reconciled = {
+                **reconciled,
+                "message": (
+                    f"{interruption_message} "
+                    "Durable reconciliation persistence failed: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+            }
+
+        return reconciled
+
+
 def _active_analysis_jobs(root: Path) -> list[dict]:
-    """Return readable queued/running durable jobs in deterministic newest-first order."""
+    """Return readable queued/running jobs without confirmed
+    interruption, in deterministic newest-first order."""
     directory = _analysis_job_dir(root)
     if not directory.is_dir():
         return []
@@ -179,12 +289,7 @@ def _active_analysis_jobs(root: Path) -> list[dict]:
         job = _read_analysis_job(root, path.stem)
         if job is None or job.get("status") not in {"queued", "running"}:
             continue
-        if (
-            job.get("owner_pid") == os.getpid()
-            and not _is_current_process_analysis_task_active(
-                str(job.get("job_id") or "")
-            )
-        ):
+        if _analysis_job_interruption(job) is not None:
             continue
 
         try:
@@ -555,6 +660,8 @@ def _start_analysis_job(
                 ),
             }
         job_id = uuid4().hex
+        owner_pid = os.getpid()
+        owner_identity = mcp_process_registry.probe_process_identity(owner_pid)
         job = {
             "job_id": job_id, "operation": operation, "repo_path": repo_key,
             "target": str(target) if target is not None else None,
@@ -571,7 +678,17 @@ def _start_analysis_job(
             "live_publish_process_start_identity": None,
             "live_publish_expected_state_id": None,
             "live_publish_expected_revision": None,
-            "owner_pid": os.getpid(),
+            "owner_pid": owner_pid,
+            "owner_creation_time": (
+                owner_identity.creation_time
+                if owner_identity.state == "alive"
+                else None
+            ),
+            "owner_executable": (
+                owner_identity.image
+                if owner_identity.state == "alive"
+                else None
+            ),
         }
         _write_analysis_job(root, job)
         def run_job() -> None:

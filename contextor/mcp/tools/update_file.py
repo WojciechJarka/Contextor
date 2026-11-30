@@ -2,6 +2,7 @@ import hashlib
 import json
 import copy
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from contextor.mcp import query_helpers
 from contextor.mcp import runtime as mcp_runtime
@@ -488,6 +489,24 @@ def _semantic_diff_view(diff: dict, max_items: int | None, compact: bool) -> dic
     return result
 
 
+class _UpdateFileResult(TypedDict):
+    status: str
+    file_path: str
+    graph_state: str
+    dependencies_state: str
+    blast_radius_state: str
+    local_metrics_state: str
+    global_metrics_state: str
+    artifact_consumption_state: str
+    affected_modules: dict
+    live_state_persisted: bool
+    semantic_diff: dict
+    runtime_restart_required: bool
+    runtime_state: NotRequired[str]
+    runtime_warning: NotRequired[str]
+    delta: NotRequired[dict]
+
+
 def update_file(
     repo_path: str,
     file_path: str,
@@ -501,13 +520,38 @@ def update_file(
         target_file = root / target_file
     target_file = target_file.resolve()
 
+    try:
+        rel_path = target_file.relative_to(root)
+    except ValueError as exc:
+        return json.dumps(
+            {
+                "status": "ERROR",
+                "file_path": str(target_file),
+                "error": str(exc),
+            },
+            indent=2,
+        )
+
+    if fields is not None:
+        allowed_fields = set(_UpdateFileResult.__annotations__)
+        unknown_fields = sorted(set(fields) - allowed_fields)
+
+        if unknown_fields:
+            return json.dumps(
+                {
+                    "error": "Unsupported fields for update_file",
+                    "unknown_fields": unknown_fields,
+                    "allowed_fields": sorted(allowed_fields),
+                },
+                indent=2,
+            )
+
     engine = mcp_runtime.get_or_init_engine(root)
 
     if not engine:
         return json.dumps({"status": "NO_SESSION", "file_path": str(target_file), "error": "Run analyze_project first to initialize the session."}, indent=2)
 
     try:
-        rel_path = target_file.relative_to(root)
         module_path = ".".join(rel_path.with_suffix("").parts)
         old_artifacts = engine.state.artifacts.get(module_path, {})
         from contextor.core.live_state import connect
@@ -568,7 +612,7 @@ def update_file(
                 "truncated": affected_truncated,
                 "items": affected_items,
             }
-        result = {
+        result: _UpdateFileResult = {
             "status": res.status,
             "file_path": res.file_path,
             "graph_state": res.graph_state,
@@ -601,18 +645,14 @@ def update_file(
                 "artifacts_removed": res.delta.artifacts_removed,
             }
         if fields is not None:
-            allowed_fields = set(result)
-            unknown_fields = sorted(set(fields) - allowed_fields)
-            if unknown_fields:
-                return json.dumps(
-                    {
-                        "error": "Unsupported fields for update_file",
-                        "unknown_fields": unknown_fields,
-                        "allowed_fields": sorted(allowed_fields),
-                    },
-                    indent=2,
-                )
-            result = {field: result[field] for field in fields}
+            return json.dumps(
+                {
+                    field: result[field]
+                    for field in fields
+                    if field in result
+                },
+                indent=2,
+            )
         return json.dumps(result, indent=2)
     except Exception as e:
         error_result = {"status": "ERROR", "file_path": str(target_file), "error": str(e)}

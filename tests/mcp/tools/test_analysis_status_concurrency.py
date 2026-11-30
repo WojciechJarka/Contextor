@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -1426,7 +1427,14 @@ def test_running_publication_recovery_persists_job_id_and_stays_pending(tmp_path
     assert stored["live_publish_job_id"] == "mu-running"
 
 
-def test_analysis_status_concurrency__multiple_active_without_job_id_returns_ambiguity(tmp_path):
+def test_analysis_status_concurrency__multiple_active_without_job_id_returns_ambiguity(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     foreign_owner = os.getpid() + 100000
     _create_job(root, 1, status="queued", owner_pid=foreign_owner, mtime_ns=1_000_000_000)
@@ -1467,7 +1475,14 @@ def test_analysis_status_concurrency__explicit_job_id_bypasses_ambiguity(tmp_pat
     assert res["job_id"] == j1["job_id"]
 
 
-def test_analysis_status_concurrency__single_active_is_preferred_over_newer_completed(tmp_path):
+def test_analysis_status_concurrency__single_active_is_preferred_over_newer_completed(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     _create_job(
         root,
@@ -1481,9 +1496,9 @@ def test_analysis_status_concurrency__single_active_is_preferred_over_newer_comp
     raw = get_analysis_status(str(root), job_id=None)
     res = json.loads(raw)
 
-    assert res["status"] == "interrupted"
+    assert res["status"] == "running"
     assert res["job_id"] == "00000000000000000000000000000001"
-    assert res["error"] == "owner_process_changed"
+    assert res["error"] is None
 
 
 def test_analysis_status_concurrency__zero_active_preserves_latest_terminal(tmp_path):
@@ -1498,7 +1513,14 @@ def test_analysis_status_concurrency__zero_active_preserves_latest_terminal(tmp_
     assert res["job_id"] == j2["job_id"]
 
 
-def test_analysis_status_concurrency__single_queued_job_is_preferred_over_terminal_jobs(tmp_path):
+def test_analysis_status_concurrency__single_queued_job_is_preferred_over_terminal_jobs(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     _create_job(
         root,
@@ -1513,12 +1535,19 @@ def test_analysis_status_concurrency__single_queued_job_is_preferred_over_termin
     raw = get_analysis_status(str(root), job_id=None)
     res = json.loads(raw)
 
-    assert res["status"] == "interrupted"
+    assert res["status"] == "queued"
     assert res["job_id"] == "00000000000000000000000000000001"
-    assert res["error"] == "owner_process_changed"
+    assert res["error"] is None
 
 
-def test_analysis_status_concurrency__active_candidates_are_deterministic_newest_first(tmp_path):
+def test_analysis_status_concurrency__active_candidates_are_deterministic_newest_first(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     foreign_owner = os.getpid() + 100000
     j1 = _create_job(
@@ -1551,7 +1580,18 @@ def test_analysis_status_concurrency__active_candidates_are_deterministic_newest
     assert returned_ids == [j2["job_id"], j3["job_id"], j1["job_id"]]
 
 
-def test_analysis_status_concurrency__equal_mtime_uses_job_id_tiebreak(tmp_path):
+def test_analysis_status_concurrency__equal_mtime_uses_job_id_tiebreak(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(
+        registry,
+        "sys_platform_is_windows",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     foreign_owner = os.getpid() + 100000
     j1 = _create_job(
@@ -1577,7 +1617,18 @@ def test_analysis_status_concurrency__equal_mtime_uses_job_id_tiebreak(tmp_path)
     assert returned_ids == [j1["job_id"], j2["job_id"]]
 
 
-def test_analysis_status_concurrency__candidate_list_is_bounded_to_five(tmp_path):
+def test_analysis_status_concurrency__candidate_list_is_bounded_to_five(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(
+        registry,
+        "sys_platform_is_windows",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     foreign_owner = os.getpid() + 100000
     for i in range(1, 8):
@@ -1601,7 +1652,14 @@ def test_analysis_status_concurrency__candidate_list_is_bounded_to_five(tmp_path
     assert res["active_jobs"][4]["job_id"] == f"{3:032x}"
 
 
-def test_analysis_status_concurrency__ambiguity_response_does_not_mutate_jobs(tmp_path):
+def test_analysis_status_concurrency__ambiguity_response_does_not_mutate_jobs(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     root = tmp_path
     j1 = _create_job(root, 1, status="queued", owner_pid=999999, mtime_ns=1_000_000_000)
     j2 = _create_job(root, 2, status="running", owner_pid=999999, mtime_ns=2_000_000_000)
@@ -1620,7 +1678,14 @@ def test_analysis_status_concurrency__ambiguity_response_does_not_mutate_jobs(tm
     assert before_2 == after_2
 
 
-def test_analysis_status_concurrency__explicit_stale_owner_interruption_is_preserved(tmp_path):
+def test_analysis_status_concurrency__explicit_stale_owner_interruption_is_preserved(tmp_path, monkeypatch):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("dead", None, None),
+    )
     root = tmp_path
     stale_pid = os.getpid() + 100000
     j1 = _create_job(root, 1, status="running", owner_pid=stale_pid, mtime_ns=1_000_000_000)
@@ -1634,6 +1699,329 @@ def test_analysis_status_concurrency__explicit_stale_owner_interruption_is_prese
     persisted = analysis_jobs._read_analysis_job(root, j1["job_id"])
     assert persisted["status"] == "interrupted"
     assert persisted["error"] == "owner_process_changed"
+
+
+@pytest.mark.parametrize(
+    ("owner_state", "expected_status", "expected_error"),
+    [
+        ("ALIVE_MATCH", "running", None),
+        ("UNKNOWN", "running", None),
+        ("DEAD", "interrupted", "owner_process_changed"),
+        ("IDENTITY_MISMATCH", "interrupted", "owner_process_changed"),
+    ],
+)
+def test_analysis_status__foreign_owner_classification(
+    tmp_path, monkeypatch, owner_state, expected_status, expected_error
+):
+    registry = analysis_jobs.mcp_process_registry
+    foreign_pid = os.getpid() + 1
+    job = _create_job(
+        tmp_path, 201, status="running", owner_pid=foreign_pid,
+        completed_at=None, error=None,
+    )
+    job.update(owner_creation_time=123456789, owner_executable=sys.executable)
+    analysis_jobs._write_analysis_job(tmp_path, job)
+    before = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+    observed = []
+
+    def classify(record):
+        observed.append(record)
+        return owner_state
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(registry, "classify_registered_windows_process", classify)
+
+    result = json.loads(get_analysis_status(str(tmp_path), job_id=job["job_id"]))
+    assert result["status"] == expected_status
+    assert result["error"] == expected_error
+    assert observed == [{
+        "pid": foreign_pid,
+        "creation_time": job["owner_creation_time"],
+        "executable": job["owner_executable"],
+    }]
+
+    after = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+    if expected_status == "running":
+        assert after == before
+    else:
+        assert after["status"] == "interrupted"
+        assert after["error"] == expected_error
+        assert after["completed_at"] is not None
+
+
+def test_analysis_status__reconciliation_preserves_newer_terminal_record(
+    tmp_path, monkeypatch
+):
+    registry = analysis_jobs.mcp_process_registry
+    job = _create_job(
+        tmp_path, 202, status="running", owner_pid=os.getpid() + 1,
+        completed_at=None, error=None,
+    )
+
+    def classify(record):
+        analysis_jobs._write_analysis_job(
+            tmp_path,
+            {
+                **job,
+                "status": "completed",
+                "completed_at": analysis_jobs._utc_now(),
+                "message": "Analysis complete.",
+                "error": None,
+            },
+        )
+        return "DEAD"
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(registry, "classify_registered_windows_process", classify)
+
+    result = json.loads(get_analysis_status(str(tmp_path), job_id=job["job_id"]))
+    assert result["status"] == "completed"
+    assert result["error"] is None
+    persisted = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+    assert persisted["status"] == "completed"
+    assert persisted["error"] is None
+
+
+def test_analysis_status__legacy_foreign_owner_is_not_assumed_dead(
+    tmp_path, monkeypatch
+):
+    registry = analysis_jobs.mcp_process_registry
+    job = _create_job(
+        tmp_path, 203, status="queued", owner_pid=os.getpid() + 1,
+        completed_at=None, error=None,
+    )
+    before = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe(
+            "alive", sys.executable, 123456789
+        ),
+    )
+
+    result = json.loads(get_analysis_status(str(tmp_path), job_id=job["job_id"]))
+    assert result["status"] == "queued"
+    assert result["error"] is None
+    assert analysis_jobs._read_analysis_job(tmp_path, job["job_id"]) == before
+
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Requires Windows process creation identity.",
+)
+def test_analysis_status__real_foreign_owner_lifecycle(tmp_path):
+    import queue
+    import subprocess
+
+    registry = analysis_jobs.mcp_process_registry
+
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "print('READY', flush=True); "
+                "sys.stdin.readline()"
+            ),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    ready = queue.Queue()
+
+    def read_ready():
+        ready.put(process.stdout.readline())
+
+    reader = threading.Thread(target=read_ready, daemon=True)
+    reader.start()
+
+    try:
+        assert ready.get(timeout=10).strip() == "READY"
+        assert process.poll() is None
+
+        identity = registry.probe_process_identity(process.pid)
+        assert identity.state == "alive"
+        assert identity.creation_time is not None
+        assert identity.image
+
+        job = _create_job(
+            tmp_path,
+            221,
+            status="running",
+            owner_pid=process.pid,
+            completed_at=None,
+            error=None,
+        )
+        job.update(
+            owner_creation_time=identity.creation_time,
+            owner_executable=identity.image,
+        )
+        analysis_jobs._write_analysis_job(tmp_path, job)
+
+        before = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+
+        explicit = json.loads(
+            get_analysis_status(str(tmp_path), job_id=job["job_id"])
+        )
+        assert explicit["status"] == "running"
+        assert explicit["error"] is None
+
+        implicit = json.loads(get_analysis_status(str(tmp_path)))
+        assert implicit["status"] == "running"
+        assert implicit["job_id"] == job["job_id"]
+        assert analysis_jobs._read_analysis_job(tmp_path, job["job_id"]) == before
+        assert process.poll() is None
+
+        process.stdin.write("\n")
+        process.stdin.flush()
+        assert process.wait(timeout=10) == 0
+
+        explicit = json.loads(
+            get_analysis_status(str(tmp_path), job_id=job["job_id"])
+        )
+        assert explicit["status"] == "interrupted"
+        assert explicit["error"] == "owner_process_changed"
+        assert explicit["completed_at"] is not None
+
+        persisted = analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+        assert persisted["status"] == "interrupted"
+        assert persisted["error"] == "owner_process_changed"
+        assert persisted["owner_pid"] == process.pid
+        assert persisted["owner_creation_time"] == identity.creation_time
+        assert persisted["owner_executable"] == identity.image
+        assert analysis_jobs._active_analysis_jobs(tmp_path) == []
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+        reader.join(timeout=5)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+
+@pytest.mark.parametrize("owner_state", ["DEAD", "IDENTITY_MISMATCH"])
+def test_analysis_status__interrupted_owner_does_not_create_ambiguity(
+    tmp_path, monkeypatch, owner_state
+):
+    registry = analysis_jobs.mcp_process_registry
+    interrupted_pid = os.getpid() + 1
+    active_pid = os.getpid() + 2
+    interrupted = _create_job(
+        tmp_path, 211, status="running", owner_pid=interrupted_pid,
+        completed_at=None, mtime_ns=2_000_000_000,
+    )
+    active = _create_job(
+        tmp_path, 212, status="running", owner_pid=active_pid,
+        completed_at=None, mtime_ns=1_000_000_000,
+    )
+    before = analysis_jobs._read_analysis_job(tmp_path, interrupted["job_id"])
+
+    def classify(record):
+        return {
+            interrupted_pid: owner_state,
+            active_pid: "ALIVE_MATCH",
+        }[record["pid"]]
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(registry, "classify_registered_windows_process", classify)
+
+    result = json.loads(get_analysis_status(str(tmp_path)))
+    assert result["status"] == "running"
+    assert result["job_id"] == active["job_id"]
+    assert analysis_jobs._read_analysis_job(tmp_path, interrupted["job_id"]) == before
+
+    explicit = json.loads(
+        get_analysis_status(str(tmp_path), job_id=interrupted["job_id"])
+    )
+    assert explicit["status"] == "interrupted"
+    assert explicit["error"] == "owner_process_changed"
+    persisted = analysis_jobs._read_analysis_job(tmp_path, interrupted["job_id"])
+    assert persisted["status"] == "interrupted"
+
+
+def test_analysis_status__dead_owners_do_not_hide_latest_completed(
+    tmp_path, monkeypatch
+):
+    registry = analysis_jobs.mcp_process_registry
+    dead_pid = os.getpid() + 1
+    first = _create_job(
+        tmp_path, 213, status="queued", owner_pid=dead_pid,
+        completed_at=None, mtime_ns=1_000_000_000,
+    )
+    second = _create_job(
+        tmp_path, 214, status="running", owner_pid=dead_pid,
+        completed_at=None, mtime_ns=2_000_000_000,
+    )
+    completed = _create_job(
+        tmp_path, 215, status="completed", mtime_ns=3_000_000_000
+    )
+    before = {
+        job["job_id"]: analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+        for job in (first, second)
+    }
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda _pid: registry.ProcessIdentityProbe("dead", None, None),
+    )
+
+    result = json.loads(get_analysis_status(str(tmp_path)))
+    assert result["status"] == "completed"
+    assert result["job_id"] == completed["job_id"]
+    for job_id, record in before.items():
+        assert analysis_jobs._read_analysis_job(tmp_path, job_id) == record
+
+
+def test_analysis_status__unknown_owner_remains_ambiguity_candidate(
+    tmp_path, monkeypatch
+):
+    registry = analysis_jobs.mcp_process_registry
+    unknown_pid = os.getpid() + 1
+    active_pid = os.getpid() + 2
+    unknown = _create_job(
+        tmp_path, 216, status="queued", owner_pid=unknown_pid,
+        completed_at=None, mtime_ns=1_000_000_000,
+    )
+    active = _create_job(
+        tmp_path, 217, status="running", owner_pid=active_pid,
+        completed_at=None, mtime_ns=2_000_000_000,
+    )
+    before = {
+        job["job_id"]: analysis_jobs._read_analysis_job(tmp_path, job["job_id"])
+        for job in (unknown, active)
+    }
+
+    def classify(record):
+        return {
+            unknown_pid: "UNKNOWN",
+            active_pid: "ALIVE_MATCH",
+        }[record["pid"]]
+
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(registry, "classify_registered_windows_process", classify)
+
+    result = json.loads(get_analysis_status(str(tmp_path)))
+    assert result["status"] == "ambiguous_job"
+    assert result["active_job_count"] == 2
+    assert {item["job_id"] for item in result["active_jobs"]} == {
+        unknown["job_id"], active["job_id"]
+    }
+    for job_id, record in before.items():
+        assert analysis_jobs._read_analysis_job(tmp_path, job_id) == record
 
 
 def test_analysis_status_concurrency__no_jobs_still_returns_not_found(tmp_path):
@@ -1891,6 +2279,13 @@ def test_analysis_status_concurrency__reconciliation_write_failure_returns_inter
 def test_active_analysis_jobs__excludes_dead_same_process_worker(
     tmp_path, monkeypatch
 ):
+    registry = analysis_jobs.mcp_process_registry
+    monkeypatch.setattr(registry, "sys_platform_is_windows", lambda: True)
+    monkeypatch.setattr(
+        registry,
+        "probe_process_identity",
+        lambda pid: registry.ProcessIdentityProbe("alive", None, None),
+    )
     current = _create_job(
         tmp_path,
         107,
