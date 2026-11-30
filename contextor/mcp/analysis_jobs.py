@@ -39,8 +39,8 @@ def request_analysis_shutdown(
     *,
     timeout: float = 1.5,
 ) -> int:
-    _analysis_shutdown_event.set()
     with _analysis_job_lock:
+        _analysis_shutdown_event.set()
         tasks = tuple(_analysis_tasks.values())
     deadline = time.monotonic() + max(
         0.0,
@@ -471,6 +471,16 @@ def _start_analysis_job(
     request_identity = (operation, target, request_excludes)
     repo_key = str(root)
     with _analysis_job_lock:
+        if _analysis_shutdown_event.is_set():
+            return {
+                "status": "rejected",
+                "reason": "analysis_shutdown_requested",
+                "reused": False,
+                "message": (
+                    "The analysis service is shutting down "
+                    "and cannot accept analysis requests."
+                ),
+            }
         active_id = _analysis_jobs_by_repo.get(repo_key)
         active_task = _analysis_tasks.get(active_id) if active_id else None
         if active_id and active_task is not None and active_task.is_alive():

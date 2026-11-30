@@ -10,7 +10,8 @@
     "exclude_paths (array of strings or null, optional, default null): additional exclusions; null preserves existing default behavior."
   ],
   "behavior": [
-    "1. Starts layer-scoped analysis asynchronously and returns job identity and status immediately.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, status, and results are polled through get_analysis_status.\n4. Exclusions are merged with existing configuration for this run only without altering persistent defaults. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates."
+    "1. Starts layer-scoped analysis asynchronously and returns job identity and status immediately.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, status, and results are polled through get_analysis_status.\n4. Exclusions are merged with existing configuration for this run only without altering persistent defaults. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates.",
+    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false."
   ],
   "freshness": [],
   "errors": [],

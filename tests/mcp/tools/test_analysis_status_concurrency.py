@@ -170,6 +170,76 @@ def test_analysis_admission__worker_completion_clears_request_identity(held_anal
         assert str(root) not in analysis_jobs._analysis_jobs_by_repo
 
 
+def test_analysis_admission__shutdown_rejects_all_operations(tmp_path, monkeypatch):
+    shutdown = threading.Event()
+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("Shutdown admission started a worker.")
+
+    monkeypatch.setattr(threading.Thread, "start", unexpected_start)
+
+    assert analysis_jobs.request_analysis_shutdown() == 0
+    assert shutdown.is_set()
+
+    for operation, target in (
+        ("project", None),
+        ("layer", tmp_path / "pkg"),
+        ("single_file", tmp_path / "module.py"),
+    ):
+        result = analysis_jobs._start_analysis_job(operation, tmp_path, target)
+        assert result["status"] == "rejected"
+        assert result["reason"] == "analysis_shutdown_requested"
+        assert result["reused"] is False
+        assert "job_id" not in result
+
+    assert not analysis_jobs._analysis_job_dir(tmp_path).exists()
+
+    with analysis_jobs._analysis_job_lock:
+        assert str(tmp_path) not in analysis_jobs._analysis_jobs_by_repo
+        assert not analysis_jobs._analysis_tasks
+        assert not analysis_jobs._analysis_requests
+
+
+def test_analysis_admission__shutdown_rejects_reuse(held_analysis_worker, monkeypatch):
+    root, entered, release, calls = held_analysis_worker
+
+    shutdown = threading.Event()
+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+
+    first = analysis_jobs._start_analysis_job("project", root)
+    assert entered.wait(timeout=5)
+
+    job_id = first["job_id"]
+
+    with analysis_jobs._analysis_job_lock:
+        task = analysis_jobs._analysis_tasks[job_id]
+
+    try:
+        assert analysis_jobs.request_analysis_shutdown(timeout=0) == 1
+        assert shutdown.is_set()
+
+        result = analysis_jobs._start_analysis_job("project", root)
+
+        assert result["status"] == "rejected"
+        assert result["reason"] == "analysis_shutdown_requested"
+        assert result["reused"] is False
+        assert len(calls) == 1
+
+        with analysis_jobs._analysis_job_lock:
+            assert analysis_jobs._analysis_tasks[job_id] is task
+            assert analysis_jobs._analysis_jobs_by_repo[str(root)] == job_id
+            assert job_id in analysis_jobs._analysis_requests
+
+        assert len(list(analysis_jobs._analysis_job_dir(root).glob("*.json"))) == 1
+
+    finally:
+        release.set()
+        task.join(timeout=5)
+
+    assert not task.is_alive()
+
+
 def _create_job(
     root: Path,
     job_id_suffix: int,
