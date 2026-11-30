@@ -120,6 +120,9 @@ def test_full_analysis__cancellation_respects_commit_boundary(
         run_full_analysis_exclusive,
     )
     from contextor.core.api.facade import _StagedProgress
+    from contextor.core.live_state.publication_receipt import (
+        committed_publication_key,
+    )
     from contextor.core.live_state.store import (
         locked_committed_snapshot,
         read_metadata,
@@ -203,7 +206,16 @@ def test_full_analysis__cancellation_respects_commit_boundary(
 
         expected_metadata = saved_generations[0]
         assert expected_metadata.revision > metadata_before.revision
-        assert expected_metadata.state_id != metadata_before.state_id
+        assert expected_metadata.repo_id == metadata_before.repo_id
+        assert committed_publication_key(
+            expected_metadata.repo_id,
+            expected_metadata.state_id,
+            expected_metadata.revision,
+        ) != committed_publication_key(
+            metadata_before.repo_id,
+            metadata_before.state_id,
+            metadata_before.revision,
+        )
         assert read_metadata(cache) == expected_metadata
 
     with locked_committed_snapshot(
