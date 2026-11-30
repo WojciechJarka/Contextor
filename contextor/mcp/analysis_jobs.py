@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from contextor.core.analysis.full_analysis_coordinator import run_full_analysis_exclusive
 from contextor.core.api.facade import ContextorFacade
+from contextor.core.errors import AnalysisCancelled
 from contextor.mcp import runtime as mcp_runtime
 from contextor.mcp.query_helpers import bounded_items
 from contextor.mcp_process_registry import registry_dir
@@ -239,6 +240,8 @@ async def _run_analysis_worker(
 
     def run() -> dict:
         with _analysis_lock:
+            if _analysis_shutdown_requested():
+                raise AnalysisCancelled("Analysis cancelled before execution.")
             previous_cache = os.environ.get("CONTEXTOR_CACHE_DIR")
             previous_registry = os.environ.get("CONTEXTOR_MCP_PROCESS_REGISTRY")
             os.environ["CONTEXTOR_CACHE_DIR"] = str(_mcp_cache_root(root))
@@ -290,12 +293,16 @@ async def _run_analysis_worker(
                 if operation == "layer":
                     ContextorFacade.analyze_layer(
                         str(root), str(target), log=effective_log,
+                        progress_callback=_analysis_progress_callback,
                         additional_excludes=exclude_paths,
+                        is_cancelled=_analysis_shutdown_requested,
                     )
                 elif operation == "single_file":
                     ContextorFacade.analyze_single_file(
                         str(target), str(root), log=effective_log,
+                        progress_callback=_analysis_progress_callback,
                         additional_excludes=exclude_paths,
+                        is_cancelled=_analysis_shutdown_requested,
                     )
                 else:
                     raise ValueError(f"Unsupported analysis operation: {operation}")
@@ -442,6 +449,19 @@ async def _execute_analysis_job(
             "completed_at": _utc_now(), "message": completed_message, "error": None,
         }
         persist_job("completed")
+    except AnalysisCancelled as exc:
+        live_publish_status = job.get("live_publish_status")
+        if live_publish_status == "pending":
+            live_publish_status = "not_attempted"
+        job = {
+            **job,
+            "status": "cancelled",
+            "completed_at": _utc_now(),
+            "message": str(exc),
+            "error": None,
+            "live_publish_status": live_publish_status,
+        }
+        persist_job("cancelled")
     except Exception as exc:
         live_publish_status = job.get("live_publish_status")
         if job.get("operation") == "project" and live_publish_status == "pending":

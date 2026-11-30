@@ -69,6 +69,8 @@ def test_analysis_worker_preserves_preconfigured_server_registry(
         log=None,
         progress_callback=None,
         additional_excludes=None,
+        *,
+        is_cancelled=None,
     ):
         seen.append(
             os.environ.get(

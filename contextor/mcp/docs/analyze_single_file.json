@@ -11,7 +11,8 @@
   ],
   "behavior": [
     "1. Starts deep analysis for a single Python file asynchronously and returns job identity and initial status.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Deep analysis semantics match existing single-file analysis implementation.\n4. Progress, status, and completion are polled through get_analysis_status.\n5. Tool triggers architectural analysis and does not replace bounded implementation retrieval (get_symbol_implementation) or textual search (search_source). If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates.",
-    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false."
+    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false.",
+    "Cancellation before the commit boundary is a terminal cancelled job, not an analysis failure. It does not roll back earlier auxiliary reports or confirm publication of a new generation. A worker waiting to execute stops after acquiring the analysis lock if shutdown was requested. After the commit boundary, the progress callback still runs, but its false return does not interrupt finalization."
   ],
   "freshness": [],
   "errors": [],

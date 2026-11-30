@@ -240,6 +240,74 @@ def test_analysis_admission__shutdown_rejects_reuse(held_analysis_worker, monkey
     assert not task.is_alive()
 
 
+@pytest.mark.parametrize("operation", ["project", "layer", "single_file"])
+def test_analysis_execution__cancellation_is_terminal(tmp_path, monkeypatch, operation):
+    from contextor.core.errors import AnalysisCancelled
+
+    async def worker(*args, **kwargs):
+        raise AnalysisCancelled("Cancelled before commit.")
+
+    monkeypatch.setattr(analysis_jobs, "_run_analysis_worker", worker)
+
+    target = None
+    if operation == "layer":
+        target = tmp_path / "pkg"
+    elif operation == "single_file":
+        target = tmp_path / "module.py"
+
+    with analysis_jobs._analysis_job_lock:
+        accepted = analysis_jobs._start_analysis_job(operation, tmp_path, target)
+        job_id = accepted["job_id"]
+        task = analysis_jobs._analysis_tasks[job_id]
+
+    task.join(timeout=5)
+    assert not task.is_alive()
+
+    record = analysis_jobs._read_analysis_job(tmp_path, job_id)
+
+    assert record["status"] == "cancelled"
+    assert record["completed_at"] is not None
+    assert record["error"] is None
+    assert record["message"] == "Cancelled before commit."
+    assert record["live_publish_status"] == (
+        "not_attempted" if operation == "project" else "not_applicable"
+    )
+    assert analysis_jobs._active_analysis_jobs(tmp_path) == []
+
+    result = json.loads(get_analysis_status(str(tmp_path), job_id=job_id))
+    assert result["status"] == "cancelled"
+    assert result["error"] is None
+
+    with analysis_jobs._analysis_job_lock:
+        assert job_id not in analysis_jobs._analysis_tasks
+        assert job_id not in analysis_jobs._analysis_requests
+        assert str(tmp_path) not in analysis_jobs._analysis_jobs_by_repo
+
+
+@pytest.mark.parametrize("operation", ["project", "layer", "single_file"])
+def test_analysis_worker__shutdown_prevents_execution(tmp_path, monkeypatch, operation):
+    from contextor.core.errors import AnalysisCancelled
+
+    shutdown = threading.Event()
+    shutdown.set()
+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+
+    def unexpected_execution(*args, **kwargs):
+        pytest.fail("Analysis executed after shutdown.")
+
+    monkeypatch.setattr(analysis_jobs, "run_full_analysis_exclusive", unexpected_execution)
+    monkeypatch.setattr(analysis_jobs.ContextorFacade, "analyze_layer", unexpected_execution)
+    monkeypatch.setattr(analysis_jobs.ContextorFacade, "analyze_single_file", unexpected_execution)
+    monkeypatch.setattr(analysis_jobs, "_mcp_cache_root", unexpected_execution)
+
+    with pytest.raises(AnalysisCancelled):
+        asyncio.run(
+            analysis_jobs._run_analysis_worker(
+                operation, tmp_path, target=tmp_path / "target"
+            )
+        )
+
+
 def _create_job(
     root: Path,
     job_id_suffix: int,

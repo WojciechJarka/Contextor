@@ -7,6 +7,7 @@ so they don't have to couple with internal analyzers.
 """
 
 import json
+from collections.abc import Callable
 import os
 import time
 from pathlib import Path
@@ -1866,6 +1867,8 @@ class ContextorFacade:
         log=None,
         progress_callback=None,
         additional_excludes: list[str] | None = None,
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> str:
         from contextor.core.analysis.full_analysis_lease import (
             acquire_full_analysis,
@@ -1883,6 +1886,7 @@ class ContextorFacade:
             owner="scoped_layer_analysis",
             writer_kind="scoped_analysis",
             timeout=10.0,
+            is_cancelled=is_cancelled,
         )
         try:
             return ContextorFacade._analyze_layer_uncoordinated(
@@ -2105,6 +2109,8 @@ class ContextorFacade:
         progress_callback=None,
         additional_excludes: list[str] | None = None,
         publication_result: dict[str, Any] | None = None,
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> str:
         if publication_result is not None:
             publication_result.update(
@@ -2132,6 +2138,7 @@ class ContextorFacade:
             owner="scoped_single_file_analysis",
             writer_kind="scoped_analysis",
             timeout=10.0,
+            is_cancelled=is_cancelled,
         )
         try:
             return ContextorFacade._analyze_single_file_uncoordinated(

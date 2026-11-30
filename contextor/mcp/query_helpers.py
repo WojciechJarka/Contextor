@@ -619,7 +619,9 @@ def build_state_freshness(
             )
     else:
         latest_job = analysis_jobs._latest_analysis_job(root_path)
-        if latest_job and latest_job.get("status") in {"interrupted", "failed"}:
+        if latest_job and latest_job.get("status") in {
+            "interrupted", "failed", "cancelled"
+        }:
             if latest_job.get("live_publish_status") != "success":
                 rev_str = f"revision {canonical_revision}" if canonical_revision is not None else "an earlier snapshot"
                 advisory_warning = f"The last analysis job was {latest_job.get('status')}. Canonical state reflects {rev_str}."

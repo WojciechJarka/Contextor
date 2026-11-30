@@ -189,6 +189,7 @@ def inject_diagnostics_summary(
         "error",
         "queued",
         "running",
+        "cancelled",
         "accepted",
         "missing_repository",
     }:
