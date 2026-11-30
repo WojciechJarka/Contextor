@@ -1,166 +1,147 @@
-# A04–A06-FINAL-I1 — DIRECT_EVIDENCE
+# A04–A05-FINAL-I2 — DIRECT_EVIDENCE
 
-## Findings and evidence
+## Findings and actions
 
-- `tests/mcp/tools/test_analysis_status_concurrency.py:391-511`: nowy test uruchamia dwa zadania `layer` przez rzeczywiste `_start_analysis_job`, `_run_analysis_worker` i `_execute_analysis_job`. Nie zastępuje tych symboli ani `_analysis_execution`, funkcji shutdownu, trwałego odczytu/zapisu lub publicznego odczytu statusu. Zastępuje wyłącznie `ContextorFacade.analyze_layer`; dlatego nie dowodzi wykonania rzeczywistej analizy warstwy.
-- `contextor/mcp/analysis_jobs.py:36-59`: `_analysis_execution` pozwala na jeden aktywny przebieg, oczekuje przez `Condition.wait_for`, sprawdza shutdown po obudzeniu i zgłasza `AnalysisCancelled` przed wejściem do analizy. Wrapper testu sygnalizuje wejście w `Condition.wait`, po czym wywołuje oryginalną metodę.
-- `contextor/mcp/analysis_jobs.py:66-93`: `request_analysis_shutdown` ustawia event i budzi oczekujących; `timeout=0` nie oczekuje na zakończenie aktywnego workera.
-- `contextor/mcp/analysis_jobs.py:473-508`: `_execute_analysis_job` zapisuje terminalny `cancelled` z `completed_at` i `error=None`, a w `finally` usuwa rejestry zadania pod `_analysis_job_lock`.
-- Test potwierdza, że drugi worker kończy się jako `cancelled` w trwałym rekordzie i `get_analysis_status`, gdy pierwszy worker nadal działa; po zwolnieniu pierwszego potwierdza `completed` i wyczyszczenie rejestrów.
+- `tests/test_cancellation.py:114-217`: dodano parametryzowany test rzeczywistej analizy FULL. Pierwszy przebieg tworzy bazowy zatwierdzony stan, a zmiana `core/alpha.py` wymusza następną generację.
+- `contextor/core/api/facade.py:1640-1642`: granica `enter_non_cancellable_phase()` następuje bezpośrednio przed wywołaniem `save_engine_state`. Wrapper granicy w teście wywołuje oryginalną metodę i zgłasza anulowanie tuż przed nią w wariancie `cancel_before_commit=True`.
+- `contextor/core/api/facade.py:1152-1159`: `save_engine_state` jest importowane z `state_manager` wewnątrz `analyze_project`. Wrapper na `state_manager.save_engine_state` wywołuje oryginalny zapis, rejestruje zwrócone metadane i zgłasza anulowanie po zapisie w wariancie `False`.
+- `contextor/core/live_state/store.py:1411,2040`: test odczytuje trwałe metadane i otwiera rzeczywisty `locked_committed_snapshot`. W wariancie przed granicą metadane pozostają identyczne z bazowymi; w wariancie po zapisie mają nową revision i state_id, a analiza kończy się wynikiem pomimo późniejszego `False` z callbacku.
+- Nie zastąpiono analizy, koordynatora, dzierżawy, zapisu ani odczytu snapshotu. Test nie jest zależny od nazw lub numerów etapów.
 
 ## Test results
 
-- `tests/mcp/tools/test_analysis_status_concurrency.py::test_analysis_shutdown__waiting_job_is_cancelled_before_active_job_finishes`: **1 passed**, 2 zewnętrzne ostrzeżenia AuthlibDeprecationWarning.
-- `tests/mcp/tools/test_analysis_status_concurrency.py`: **86 passed**, te same 2 ostrzeżenia.
-- `git diff --check -- tests/mcp/tools/test_analysis_status_concurrency.py`: bez błędów.
+- `tests/test_cancellation.py` oraz `tests/test_full_analysis_source_fingerprint_atomicity.py`: **16 passed** (wspólne uruchomienie, 9.39 s).
+- `git diff --check -- tests/test_cancellation.py`: bez błędów.
 
 ## Classification and limits
 
-- `DIRECT_EVIDENCE`: kod testu i wynik uruchomienia powyżej.
-- `CODE_PATH_PROVED`: rzeczywiste przyjęcie obu zadań, oczekiwanie drugiego workera, shutdown, terminalny zapis i odczyt statusu oraz usunięcie wpisów.
-- `UNKNOWN`: zachowanie rzeczywistego `ContextorFacade.analyze_layer` pod shutdownem; test celowo używa kontrolowanego zastępstwa tej funkcji.
+- `DIRECT_EVIDENCE`: kod testu, źródłowe punkty przechwycenia i wynik pytest.
+- `CODE_PATH_PROVED`: brak nowego zatwierdzonego snapshotu po anulowaniu na granicy; trwały nowy snapshot i wynik po żądaniu anulowania już po zapisie.
+- `UNKNOWN`: test nie potwierdza skutecznej publikacji LIVE; nie był to warunek tego testu.
 
 ## Files changed
 
 FILES_CHANGED:
-- `tests/mcp/tools/test_analysis_status_concurrency.py`
+- `tests/test_cancellation.py`
 
-`walkthrough.md` jest wyłącznie raportem bieżącego zadania.
+`walkthrough.md` stanowi raport bieżącego zadania.
 
 ## FULL_DIFFS / ACTUAL_DIFF
 
 ```diff
-diff --git a/tests/mcp/tools/test_analysis_status_concurrency.py b/tests/mcp/tools/test_analysis_status_concurrency.py
-index fd32636..c7344d8 100644
---- a/tests/mcp/tools/test_analysis_status_concurrency.py
-+++ b/tests/mcp/tools/test_analysis_status_concurrency.py
-@@ -388,6 +388,128 @@ def test_analysis_execution__shutdown_wakes_waiter(monkeypatch):
-     assert not analysis_jobs._analysis_execution_active
+diff --git a/tests/test_cancellation.py b/tests/test_cancellation.py
+index 46b668b..c00a944 100644
+--- a/tests/test_cancellation.py
++++ b/tests/test_cancellation.py
+@@ -111,6 +111,110 @@ def test_staged_progress_commit_boundary_is_idempotent():
+     assert calls[-1][0] == calls[-1][1]
  
  
-+def test_analysis_shutdown__waiting_job_is_cancelled_before_active_job_finishes(
-+    tmp_path, monkeypatch, isolated_dirs
++@pytest.mark.parametrize("cancel_before_commit", [True, False])
++def test_full_analysis__cancellation_respects_commit_boundary(
++    sample_repo, isolated_dirs, monkeypatch, cancel_before_commit
 +):
-+    shutdown = threading.Event()
-+    entered = threading.Event()
-+    release = threading.Event()
-+    waiting = threading.Event()
-+    calls = []
++    from contextor.core.analysis import state_manager
++    from contextor.core.analysis.full_analysis_coordinator import (
++        run_full_analysis_exclusive,
++    )
++    from contextor.core.api.facade import _StagedProgress
++    from contextor.core.live_state.store import (
++        locked_committed_snapshot,
++        read_metadata,
++    )
++    from contextor.core.paths import repo_cache_dir
 +
-+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
++    root = sample_repo
 +
-+    first_root = tmp_path / "first_repo"
-+    second_root = tmp_path / "second_repo"
-+    first_target = first_root / "pkg"
-+    second_target = second_root / "pkg"
-+    first_target.mkdir(parents=True)
-+    second_target.mkdir(parents=True)
++    _, initial_result = run_full_analysis_exclusive(str(root))
++    assert initial_result is not None
 +
-+    original_wait = analysis_jobs._analysis_lock.wait
++    cache = repo_cache_dir(root)
++    metadata_before = read_metadata(cache)
++    assert metadata_before is not None
 +
-+    def observed_wait(*args, **kwargs):
-+        waiting.set()
-+        return original_wait(*args, **kwargs)
-+
-+    monkeypatch.setattr(analysis_jobs._analysis_lock, "wait", observed_wait)
-+
-+    def held_layer_analysis(
-+        root_dir,
-+        layer_dir,
-+        log=None,
-+        progress_callback=None,
-+        additional_excludes=None,
-+        *,
-+        is_cancelled=None,
-+    ):
-+        calls.append((root_dir, layer_dir))
-+        entered.set()
-+        if not release.wait(timeout=10):
-+            raise RuntimeError("Test did not release active analysis.")
-+        return str(Path(root_dir) / "report.json")
-+
-+    monkeypatch.setattr(
-+        analysis_jobs.ContextorFacade,
-+        "analyze_layer",
-+        staticmethod(held_layer_analysis),
++    source = root / "core" / "alpha.py"
++    source.write_text(
++        source.read_text(encoding="utf-8")
++        + "\n\ncancellation_test_value = 42\n",
++        encoding="utf-8",
 +    )
 +
-+    tasks = []
-+    try:
-+        with analysis_jobs._analysis_job_lock:
-+            first = analysis_jobs._start_analysis_job(
-+                "layer", first_root, first_target
++    cancelled = False
++    boundary_calls = []
++    saved_generations = []
++    cancelled_callback_calls = []
++
++    original_boundary = _StagedProgress.enter_non_cancellable_phase
++    original_save = state_manager.save_engine_state
++
++    def observed_boundary(self):
++        nonlocal cancelled
++        boundary_calls.append(True)
++        if cancel_before_commit:
++            cancelled = True
++        return original_boundary(self)
++
++    def observed_save(*args, **kwargs):
++        nonlocal cancelled
++        metadata = original_save(*args, **kwargs)
++        assert metadata is not None
++        saved_generations.append(metadata)
++        if not cancel_before_commit:
++            cancelled = True
++        return metadata
++
++    def progress_callback(*args):
++        if cancelled:
++            cancelled_callback_calls.append(args)
++            return False
++        return True
++
++    monkeypatch.setattr(
++        _StagedProgress,
++        "enter_non_cancellable_phase",
++        observed_boundary,
++    )
++    monkeypatch.setattr(state_manager, "save_engine_state", observed_save)
++
++    if cancel_before_commit:
++        with pytest.raises(AnalysisCancelled):
++            run_full_analysis_exclusive(
++                str(root), progress_callback=progress_callback
 +            )
-+            first_id = first["job_id"]
-+            first_task = analysis_jobs._analysis_tasks[first_id]
-+            tasks.append(first_task)
 +
-+        assert entered.wait(timeout=5)
++        assert boundary_calls == [True]
++        assert saved_generations == []
++        assert cancelled_callback_calls
++        assert read_metadata(cache) == metadata_before
 +
-+        with analysis_jobs._analysis_job_lock:
-+            second = analysis_jobs._start_analysis_job(
-+                "layer", second_root, second_target
-+            )
-+            second_id = second["job_id"]
-+            second_task = analysis_jobs._analysis_tasks[second_id]
-+            tasks.append(second_task)
-+
-+        assert first_id != second_id
-+        assert waiting.wait(timeout=5)
-+        assert len(calls) == 1
-+
-+        analysis_jobs.request_analysis_shutdown(timeout=0)
-+        second_task.join(timeout=5)
-+
-+        assert not second_task.is_alive()
-+        assert first_task.is_alive()
-+        assert not release.is_set()
-+        assert calls == [(str(first_root), str(first_target))]
-+
-+        second_record = analysis_jobs._read_analysis_job(second_root, second_id)
-+        assert second_record["status"] == "cancelled"
-+        assert second_record["completed_at"] is not None
-+        assert second_record["error"] is None
-+        assert second_record["live_publish_status"] == "not_applicable"
-+
-+        second_status = json.loads(
-+            get_analysis_status(str(second_root), job_id=second_id)
++        expected_metadata = metadata_before
++    else:
++        _, result = run_full_analysis_exclusive(
++            str(root), progress_callback=progress_callback
 +        )
-+        assert second_status["status"] == "cancelled"
 +
-+        with analysis_jobs._analysis_job_lock:
-+            assert second_id not in analysis_jobs._analysis_tasks
-+            assert second_id not in analysis_jobs._analysis_requests
-+            assert str(second_root) not in analysis_jobs._analysis_jobs_by_repo
-+            assert analysis_jobs._analysis_tasks[first_id] is first_task
-+            assert first_id in analysis_jobs._analysis_requests
-+            assert analysis_jobs._analysis_jobs_by_repo[str(first_root)] == first_id
++        assert result is not None
++        assert boundary_calls == [True]
++        assert len(saved_generations) == 1
++        assert cancelled_callback_calls
 +
-+        with analysis_jobs._analysis_lock:
-+            assert analysis_jobs._analysis_execution_active
++        expected_metadata = saved_generations[0]
++        assert expected_metadata.revision > metadata_before.revision
++        assert expected_metadata.state_id != metadata_before.state_id
++        assert read_metadata(cache) == expected_metadata
 +
-+        release.set()
-+        first_task.join(timeout=5)
-+        assert not first_task.is_alive()
-+
-+        first_record = analysis_jobs._read_analysis_job(first_root, first_id)
-+        assert first_record["status"] == "completed"
-+        assert first_record["error"] is None
-+
-+        with analysis_jobs._analysis_job_lock:
-+            assert first_id not in analysis_jobs._analysis_tasks
-+            assert first_id not in analysis_jobs._analysis_requests
-+            assert str(first_root) not in analysis_jobs._analysis_jobs_by_repo
-+
-+        with analysis_jobs._analysis_lock:
-+            assert not analysis_jobs._analysis_execution_active
-+    finally:
-+        release.set()
-+        for task in tasks:
-+            task.join(timeout=5)
++    with locked_committed_snapshot(
++        cache,
++        expected_repo_id=expected_metadata.repo_id,
++        expected_root_path=str(root.resolve()),
++    ) as (state, metadata):
++        assert metadata.revision == expected_metadata.revision
++        assert metadata.state_id == expected_metadata.state_id
 +
 +
- def test_analysis_execution__exception_releases_execution(monkeypatch):
-     monkeypatch.setattr(
-         analysis_jobs, "_analysis_shutdown_event", threading.Event()
+ def test_checkpoint_is_a_noop_without_a_callback():
+     checkpoint(None, "working")
+ 
 ```

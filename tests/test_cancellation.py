@@ -111,6 +111,110 @@ def test_staged_progress_commit_boundary_is_idempotent():
     assert calls[-1][0] == calls[-1][1]
 
 
+@pytest.mark.parametrize("cancel_before_commit", [True, False])
+def test_full_analysis__cancellation_respects_commit_boundary(
+    sample_repo, isolated_dirs, monkeypatch, cancel_before_commit
+):
+    from contextor.core.analysis import state_manager
+    from contextor.core.analysis.full_analysis_coordinator import (
+        run_full_analysis_exclusive,
+    )
+    from contextor.core.api.facade import _StagedProgress
+    from contextor.core.live_state.store import (
+        locked_committed_snapshot,
+        read_metadata,
+    )
+    from contextor.core.paths import repo_cache_dir
+
+    root = sample_repo
+
+    _, initial_result = run_full_analysis_exclusive(str(root))
+    assert initial_result is not None
+
+    cache = repo_cache_dir(root)
+    metadata_before = read_metadata(cache)
+    assert metadata_before is not None
+
+    source = root / "core" / "alpha.py"
+    source.write_text(
+        source.read_text(encoding="utf-8")
+        + "\n\ncancellation_test_value = 42\n",
+        encoding="utf-8",
+    )
+
+    cancelled = False
+    boundary_calls = []
+    saved_generations = []
+    cancelled_callback_calls = []
+
+    original_boundary = _StagedProgress.enter_non_cancellable_phase
+    original_save = state_manager.save_engine_state
+
+    def observed_boundary(self):
+        nonlocal cancelled
+        boundary_calls.append(True)
+        if cancel_before_commit:
+            cancelled = True
+        return original_boundary(self)
+
+    def observed_save(*args, **kwargs):
+        nonlocal cancelled
+        metadata = original_save(*args, **kwargs)
+        assert metadata is not None
+        saved_generations.append(metadata)
+        if not cancel_before_commit:
+            cancelled = True
+        return metadata
+
+    def progress_callback(*args):
+        if cancelled:
+            cancelled_callback_calls.append(args)
+            return False
+        return True
+
+    monkeypatch.setattr(
+        _StagedProgress,
+        "enter_non_cancellable_phase",
+        observed_boundary,
+    )
+    monkeypatch.setattr(state_manager, "save_engine_state", observed_save)
+
+    if cancel_before_commit:
+        with pytest.raises(AnalysisCancelled):
+            run_full_analysis_exclusive(
+                str(root), progress_callback=progress_callback
+            )
+
+        assert boundary_calls == [True]
+        assert saved_generations == []
+        assert cancelled_callback_calls
+        assert read_metadata(cache) == metadata_before
+
+        expected_metadata = metadata_before
+    else:
+        _, result = run_full_analysis_exclusive(
+            str(root), progress_callback=progress_callback
+        )
+
+        assert result is not None
+        assert boundary_calls == [True]
+        assert len(saved_generations) == 1
+        assert cancelled_callback_calls
+
+        expected_metadata = saved_generations[0]
+        assert expected_metadata.revision > metadata_before.revision
+        assert expected_metadata.state_id != metadata_before.state_id
+        assert read_metadata(cache) == expected_metadata
+
+    with locked_committed_snapshot(
+        cache,
+        expected_repo_id=expected_metadata.repo_id,
+        expected_root_path=str(root.resolve()),
+    ) as (state, metadata):
+        assert metadata.revision == expected_metadata.revision
+        assert metadata.state_id == expected_metadata.state_id
+
+
 def test_checkpoint_is_a_noop_without_a_callback():
     checkpoint(None, "working")
 
