@@ -19,6 +19,7 @@ _analysis_lock = threading.Lock()
 _analysis_job_lock = threading.RLock()
 _analysis_tasks: dict[str, threading.Thread] = {}
 _analysis_jobs_by_repo: dict[str, str] = {}
+_analysis_requests: dict[str, tuple[str, Path | None, tuple[str, ...]]] = {}
 _analysis_shutdown_event = threading.Event()
 _ANALYSIS_JOB_REPLACE_ATTEMPTS = 4
 _ANALYSIS_JOB_REPLACE_RETRY_SECONDS = 0.05
@@ -455,6 +456,7 @@ async def _execute_analysis_job(
     finally:
         with _analysis_job_lock:
             _analysis_tasks.pop(str(job["job_id"]), None)
+            _analysis_requests.pop(str(job["job_id"]), None)
             if _analysis_jobs_by_repo.get(str(root)) == job["job_id"]:
                 _analysis_jobs_by_repo.pop(str(root), None)
 
@@ -465,19 +467,41 @@ def _start_analysis_job(
     target: Path | None = None,
     exclude_paths: list[str] | None = None,
 ) -> dict:
+    request_excludes = tuple(exclude_paths or ())
+    request_identity = (operation, target, request_excludes)
     repo_key = str(root)
     with _analysis_job_lock:
         active_id = _analysis_jobs_by_repo.get(repo_key)
         active_task = _analysis_tasks.get(active_id) if active_id else None
         if active_id and active_task is not None and active_task.is_alive():
-            existing = _read_analysis_job(root, active_id)
-            if existing is not None:
-                return _public_job(existing, reused=True)
+            if _analysis_requests.get(active_id) == request_identity:
+                existing = _read_analysis_job(root, active_id)
+                if (
+                    isinstance(existing, dict)
+                    and existing.get("job_id") == active_id
+                    and existing.get("repo_path") == repo_key
+                    and existing.get("operation") == operation
+                    and existing.get("target") == (
+                        str(target) if target is not None else None
+                    )
+                    and existing.get("exclude_paths") == list(request_excludes)
+                ):
+                    return _public_job(existing, reused=True)
+            return {
+                "status": "rejected",
+                "reason": "another_analysis_active",
+                "active_job_id": active_id,
+                "reused": False,
+                "message": (
+                    "An analysis is already active for this repository. "
+                    "Use get_analysis_status with active_job_id."
+                ),
+            }
         job_id = uuid4().hex
         job = {
             "job_id": job_id, "operation": operation, "repo_path": repo_key,
             "target": str(target) if target is not None else None,
-            "exclude_paths": list(exclude_paths or []), "status": "queued",
+            "exclude_paths": list(request_excludes), "status": "queued",
             "created_at": _utc_now(), "started_at": None, "completed_at": None,
             "message": "Analysis accepted.", "error": None,
             "live_publish_status": (
@@ -494,11 +518,38 @@ def _start_analysis_job(
         }
         _write_analysis_job(root, job)
         def run_job() -> None:
-            asyncio.run(_execute_analysis_job(root, job, target, exclude_paths))
-        task = threading.Thread(
-            target=run_job, name=f"contextor-analysis-{job_id}", daemon=True
-        )
-        _analysis_jobs_by_repo[repo_key] = job_id
-        _analysis_tasks[job_id] = task
-        task.start()
+            asyncio.run(_execute_analysis_job(root, job, target, list(request_excludes)))
+        try:
+            task = threading.Thread(
+                target=run_job, name=f"contextor-analysis-{job_id}", daemon=True
+            )
+            _analysis_jobs_by_repo[repo_key] = job_id
+            _analysis_tasks[job_id] = task
+            _analysis_requests[job_id] = request_identity
+            task.start()
+        except Exception as exc:
+            _analysis_tasks.pop(job_id, None)
+            _analysis_requests.pop(job_id, None)
+            if _analysis_jobs_by_repo.get(repo_key) == job_id:
+                _analysis_jobs_by_repo.pop(repo_key, None)
+            failed_job = {
+                **job,
+                "status": "failed",
+                "completed_at": _utc_now(),
+                "message": "Analysis could not be started.",
+                "error": f"{type(exc).__name__}: {exc}",
+                "live_publish_status": (
+                    "not_attempted" if operation == "project"
+                    else job["live_publish_status"]
+                ),
+            }
+            try:
+                _write_analysis_job(root, failed_job)
+            except OSError as persistence_exc:
+                _stderr_log(
+                    f"[analysis-job-persistence] phase=start_failed "
+                    f"job_id={job_id} "
+                    f"{type(persistence_exc).__name__}: {persistence_exc}"
+                )
+            raise
         return _public_job(job)

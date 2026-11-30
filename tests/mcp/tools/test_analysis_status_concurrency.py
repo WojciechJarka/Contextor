@@ -11,6 +11,157 @@ from contextor.mcp import analysis_jobs, documentation
 from contextor.mcp.tools.get_analysis_status import get_analysis_status
 
 
+@pytest.fixture
+def held_analysis_worker(tmp_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    async def worker(operation, root, target, exclude_paths, log=None):
+        calls.append((operation, root, target, exclude_paths))
+        entered.set()
+        assert release.wait(timeout=5)
+        return {}
+
+    monkeypatch.setattr(analysis_jobs, "_run_analysis_worker", worker)
+    yield tmp_path, entered, release, calls
+    release.set()
+    with analysis_jobs._analysis_job_lock:
+        tasks = tuple(analysis_jobs._analysis_tasks.values())
+    for task in tasks:
+        task.join(timeout=5)
+
+
+def test_analysis_admission__identical_request_reuses_one_worker(held_analysis_worker):
+    root, entered, _, calls = held_analysis_worker
+    first = analysis_jobs._start_analysis_job("layer", root, root / "pkg", ["a", "b"])
+    assert entered.wait(timeout=5)
+    second = analysis_jobs._start_analysis_job("layer", root, root / "pkg", ["a", "b"])
+    assert second["reused"] is True
+    assert second["job_id"] == first["job_id"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "operation,target,excludes",
+    [
+        ("project", None, ["a", "b"]),
+        ("layer", Path("other"), ["a", "b"]),
+        ("layer", Path("pkg"), ["b", "a"]),
+        ("layer", Path("pkg"), ["a", "b", "b"]),
+    ],
+)
+def test_analysis_admission__different_request_rejected(
+    held_analysis_worker, operation, target, excludes
+):
+    root, entered, _, calls = held_analysis_worker
+    first = analysis_jobs._start_analysis_job("layer", root, root / "pkg", ["a", "b"])
+    assert entered.wait(timeout=5)
+    before = list(analysis_jobs._analysis_job_dir(root).glob("*.json"))
+    result = analysis_jobs._start_analysis_job(
+        operation, root, root / target if target else None, excludes
+    )
+    assert result["status"] == "rejected"
+    assert result["reason"] == "another_analysis_active"
+    assert result["active_job_id"] == first["job_id"]
+    assert result["reused"] is False
+    assert len(calls) == 1
+    assert list(analysis_jobs._analysis_job_dir(root).glob("*.json")) == before
+
+
+def test_analysis_admission__none_and_empty_exclusions_reuse(held_analysis_worker):
+    root, entered, _, calls = held_analysis_worker
+    first = analysis_jobs._start_analysis_job("project", root, exclude_paths=None)
+    assert entered.wait(timeout=5)
+    second = analysis_jobs._start_analysis_job("project", root, exclude_paths=[])
+    assert second["job_id"] == first["job_id"]
+    assert second["reused"] is True
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("record", [None, {"job_id": "wrong"}])
+def test_analysis_admission__unreadable_or_inconsistent_active_record_rejected(
+    held_analysis_worker, monkeypatch, record
+):
+    root, entered, _, calls = held_analysis_worker
+    first = analysis_jobs._start_analysis_job("project", root)
+    assert entered.wait(timeout=5)
+    monkeypatch.setattr(analysis_jobs, "_read_analysis_job", lambda *_: record)
+    result = analysis_jobs._start_analysis_job("project", root)
+    assert result["status"] == "rejected"
+    assert result["active_job_id"] == first["job_id"]
+    assert analysis_jobs._analysis_jobs_by_repo[str(root)] == first["job_id"]
+    assert first["job_id"] in analysis_jobs._analysis_tasks
+    assert len(calls) == 1
+    assert len(list(analysis_jobs._analysis_job_dir(root).glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("failed_write", [False, True])
+def test_analysis_admission__start_failure_rolls_back_and_preserves_exception(
+    tmp_path, monkeypatch, failed_write
+):
+    original_write = analysis_jobs._write_analysis_job
+
+    def write(root, job):
+        if failed_write and job["status"] == "failed":
+            raise OSError("failed write")
+        original_write(root, job)
+
+    def start_failure(self):
+        raise RuntimeError("start failed")
+
+    monkeypatch.setattr(analysis_jobs, "_write_analysis_job", write)
+    monkeypatch.setattr(threading.Thread, "start", start_failure)
+    with pytest.raises(RuntimeError, match="start failed"):
+        analysis_jobs._start_analysis_job("project", tmp_path)
+    assert str(tmp_path) not in analysis_jobs._analysis_jobs_by_repo
+    assert not analysis_jobs._analysis_tasks
+    assert not analysis_jobs._analysis_requests
+    record_path, = analysis_jobs._analysis_job_dir(tmp_path).glob("*.json")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["status"] == ("queued" if failed_write else "failed")
+    if not failed_write:
+        assert record["error"] == "RuntimeError: start failed"
+
+
+def test_analysis_admission__initial_queued_write_failure_starts_nothing(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        analysis_jobs, "_write_analysis_job", lambda *_: (_ for _ in ()).throw(OSError("queued"))
+    )
+    with pytest.raises(OSError, match="queued"):
+        analysis_jobs._start_analysis_job("project", tmp_path)
+    assert not analysis_jobs._analysis_tasks
+    assert not analysis_jobs._analysis_requests
+    assert str(tmp_path) not in analysis_jobs._analysis_jobs_by_repo
+
+
+def test_analysis_admission__input_list_mutation_does_not_change_worker_or_identity(
+    held_analysis_worker
+):
+    root, entered, _, calls = held_analysis_worker
+    excludes = ["a"]
+    first = analysis_jobs._start_analysis_job("project", root, exclude_paths=excludes)
+    excludes.append("b")
+    assert entered.wait(timeout=5)
+    assert calls[0][3] == ["a"]
+    same = analysis_jobs._start_analysis_job("project", root, exclude_paths=["a"])
+    assert same["job_id"] == first["job_id"]
+    assert same["reused"] is True
+
+
+def test_analysis_admission__worker_completion_clears_request_identity(held_analysis_worker):
+    root, entered, release, _ = held_analysis_worker
+    first = analysis_jobs._start_analysis_job("project", root)
+    assert entered.wait(timeout=5)
+    release.set()
+    with analysis_jobs._analysis_job_lock:
+        task = analysis_jobs._analysis_tasks[first["job_id"]]
+    task.join(timeout=5)
+    assert first["job_id"] not in analysis_jobs._analysis_requests
+
+
 def _create_job(
     root: Path,
     job_id_suffix: int,

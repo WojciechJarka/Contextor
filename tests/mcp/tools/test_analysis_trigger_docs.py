@@ -60,3 +60,17 @@ def test_analysis_trigger_docs__job_lifecycle_persistence_semantics_documented()
     assert "worker_not_active" in status_errors
     assert "persistence failure" in status_errors
     assert "stale queued/running status" in status_errors
+
+
+def test_analysis_trigger_docs__admission_and_start_failure_contract():
+    for name in ("analyze_project", "analyze_layer", "analyze_single_file"):
+        behavior = "\n".join(_load_doc(name).get("behavior", []))
+        assert "ordered sequence of additional exclusions" in behavior
+        assert "null and an empty exclusion list" in behavior
+        assert "another_analysis_active" in behavior
+        assert "unreadable or inconsistent active record" in behavior
+        assert "best-effort basis" in behavior
+
+    errors = "\n".join(_load_doc("get_analysis_status").get("errors", []))
+    assert "another_analysis_active" in errors
+    assert "original exception" in errors
