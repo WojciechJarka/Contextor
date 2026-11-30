@@ -35,6 +35,53 @@ def test_checkpoint_raises_when_cancelled():
         checkpoint(lambda *_: False, "working")
 
 
+def test_staged_progress_rejects_cancellation_before_commit():
+    from contextor.core.api.facade import _StagedProgress
+
+    progress = _StagedProgress(lambda *_: False, total_stages=2)
+
+    with pytest.raises(AnalysisCancelled):
+        progress.enter_non_cancellable_phase()
+
+
+def test_staged_progress_preserves_progress_after_commit():
+    from contextor.core.api.facade import _StagedProgress
+
+    cancelled = False
+    calls = []
+
+    def callback(*args):
+        calls.append(args)
+        return not cancelled
+
+    progress = _StagedProgress(callback, total_stages=2)
+    progress.begin("Preparing")
+
+    progress.enter_non_cancellable_phase()
+
+    cancelled = True
+    previous_count = len(calls)
+
+    items = progress.begin("Finalizing")
+    assert items(1, 2, "item") is True
+    progress.finish()
+
+    assert len(calls) == previous_count + 3
+    assert calls[-1][0] == calls[-1][1]
+
+
+def test_staged_progress_does_not_swallow_callback_failure():
+    from contextor.core.api.facade import _StagedProgress
+
+    def callback(*args):
+        raise RuntimeError("callback failed")
+
+    progress = _StagedProgress(callback, total_stages=2)
+
+    with pytest.raises(RuntimeError, match="callback failed"):
+        progress.enter_non_cancellable_phase()
+
+
 def test_checkpoint_is_a_noop_without_a_callback():
     checkpoint(None, "working")
 

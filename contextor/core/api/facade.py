@@ -514,6 +514,16 @@ class _StagedProgress:
         self._current_stage = 0
         self._label = "Preparing analysis"
         self._log = log
+        self._cancellation_enabled = True
+
+    def enter_non_cancellable_phase(self) -> None:
+        if not self._cancellation_enabled:
+            return
+
+        if not self._emit(0.0, self._label):
+            raise AnalysisCancelled()
+
+        self._cancellation_enabled = False
 
     def begin(self, label: str):
         """Start a stage and return its bounded item-level progress callback."""
@@ -545,7 +555,10 @@ class _StagedProgress:
         total = self._total_stages * self._SCALE
         message = f"Step {self._current_stage}/{self._total_stages}: {self._label} — {detail}"
         result = self._callback(completed, total, message)
-        return result is not False
+        return (
+            not self._cancellation_enabled
+            or result is not False
+        )
 
 
 class ContextorFacade:
@@ -1623,6 +1636,7 @@ class ContextorFacade:
                         f"{module_id}"
                     )
 
+            progress.enter_non_cancellable_phase()
             component_started = time.monotonic()
             meta = save_engine_state(
                 state,

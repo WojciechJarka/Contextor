@@ -1,184 +1,124 @@
-# A06-I1 — DIRECT_EVIDENCE
+# A04-I1 — DIRECT_EVIDENCE
 
-## Findings / actions
+## Findings / action
 
-Przed patchem `request_analysis_shutdown` ustawiał event przed wejściem w `_analysis_job_lock` (`contextor/mcp/analysis_jobs.py:38-44`), a `_start_analysis_job` wchodził w ten sam zamek przed odczytem aktywnego zadania (`:464-475`). Zmiana umieszcza ustawienie eventu i snapshot workerów w jednej sekcji zamka oraz odmawia każdego przyjęcia pod tym zamkiem, gdy event jest ustawiony. `join` pozostaje poza zamkiem. To porządkuje admission i shutdown: worker zarejestrowany przed ustawieniem eventu jest w snapshot; żądanie po ustawieniu eventu jest odrzucone, także gdy mogłoby zostać użyte ponownie. Kod produkcyjny nie resetuje eventu.
+`contextor/core/api/facade.py:511-548` przed zmianą podnosił `AnalysisCancelled` przy `progress.begin`, gdy callback zwracał `False`. `ContextorFacade.analyze_project` sprawdza fingerprinty plików w `:1594-1624`, po czym wywołuje trwałe `save_engine_state :1627-1637`, LIVE publish w `:1688-1707` i jeszcze `progress.begin("Finalizing analysis") :1834`. Zatem anulowanie przez `False` przy finalizacji mogło zostać zgłoszone po skutecznym commit/publish. Przed zapisem dodano jednorazowy checkpoint, który jeszcze może anulować; po jego przejściu `_StagedProgress` nadal wywołuje callback, lecz nie interpretuje jego `False` jako anulowania. Wyjątek callbacka nadal propaguje. Skalowanie, numeracja i istniejące końcowe wywołania pozostały bez zmian.
 
-Trzy JSON docs zawierają wskazane zdanie o `rejected/analysis_shutdown_requested/reused=false`. Dodano dwa testy mechanizmowe: odmowa wszystkich operacji bez rekordu/workera oraz odmowa reuse przy żywym workerze po shutdown. Nie zmieniano publicznych sygnatur ani pozostałych mechanizmów wymienionych w zadaniu.
+**Granica semantyczna:** ochrona dotyczy anulowania sygnalizowanego wartością `False` przez callback `_StagedProgress`. Nie neutralizuje wyjątków rzuconych przez callback ani błędów zapisu/publikacji. Nie zmieniono ścieżek layer/single-file, statusów MCP, lease, receiptów ani shutdownu. Checkpoint jest po walidacji źródeł i bezpośrednio przed `save_engine_state`; istniejące wcześniejsze zapisy raportów z `execute_global_pipeline` nie są objęte tą granicą.
 
-## Test / MCP evidence
+## Tests / evidence
 
-Uruchomiono `\.venv\Scripts\python.exe -m pytest -q tests/mcp/tools/test_analysis_status_concurrency.py tests/mcp/tools/test_analysis_trigger_docs.py tests/test_mcp_child_process_cleanup.py`: **86 passed**, exit 0, dwa ostrzeżenia deprecation z FastMCP/Authlib. `git diff --check` dla zmienionych source/docs/test: exit 0.
+`\.venv\Scripts\python.exe -m pytest -q tests/test_cancellation.py tests/test_full_analysis_coordination.py::test_cancellation_during_wait tests/test_full_analysis_coordination.py::test_admission_cancellation_does_not_leak_locks tests/test_full_analysis_coordination.py::test_lease_is_held_during_publication tests/test_full_analysis_coordination.py::test_full_facade_acknowledges_already_installed_under_writer_lease tests/test_full_analysis_source_fingerprint_atomicity.py tests/test_async_publication_receipt.py` — **26 passed**, exit 0. Nowe testy obejmują odmowę przed commit, dalsze callbacki i brak anulowania po commit oraz propagację wyjątku callbacka. `git diff --check` dla zmienionych plików: exit 0.
 
-Contextor MCP `get_symbol_implementation` dla `contextor.mcp.analysis_jobs::request_analysis_shutdown` i `::_start_analysis_job`: `resolved`, kompletne implementacje, `workspace_sync=verified`, canonical revision 17, odpowiednio linie 38–62 i 464–565. To potwierdza synchronizację źródła z kanonicznym stanem dla tego pliku, nie załadowanie nowej implementacji przez uruchomiony proces serwera. Kod serwera MCP wymaga reloadu przed runtime certification; restartu nie wykonano zgodnie z poleceniem.
+Contextor MCP `get_symbol_implementation` początkowo zwrócił `stale_source`, revision 18, `workspace_sync=out_of_sync`; późniejszy selektywny odczyt obu zmienionych symboli zwrócił `resolved`, revision 20, `workspace_sync=verified` (`_StagedProgress` linie 506–561; `ContextorFacade.analyze_project` 571–1860). To dowodzi zgodności source z aktualną kanoniczną migawką tego pliku, nie załadowania kodu przez już działający serwer MCP. Nie wykonano FULL scan ani restartu backendu.
 
-## Ograniczenia / STOP
+**DIRECT_EVIDENCE:** source, test output i MCP freshness. **CODE_PATH_PROVED:** `False` z końcowego `progress.begin` po granicy nie podnosi `AnalysisCancelled`. **CONTRACT_PROVED:** wybrane focused testy; brak testu end-to-end z anulowaniem dokładnie po skutecznym realnym publish. **UNKNOWN:** runtime adoption w działającym procesie, skutki uboczne wyjątków callbacka po commit. Zmiana facade wymaga reloadu runtime przed certyfikacją zachowania działającego MCP. Następny etap po `proceduj`.
 
-**DIRECT_EVIDENCE:** aktualne anchory, testy i MCP freshness. **CODE_PATH_PROVED:** ustawienie eventu i admission są wzajemnie wykluczające przez `_analysis_job_lock`; snapshot jest pobierany pod tym samym zamkiem. **CONTRACT_PROVED:** 86 focused testów i docs. **UNKNOWN:** runtime adoption przez działający backend oraz zachowanie workerów layer/single-file już przyjętych przed shutdown (poza zakresem tej zmiany). Testy nie są dowodem identyfikacji konkretnej wersji kodu w żywym serwerze. Następny etap po `proceduj`.
+`FILES_CHANGED` (poza walkthrough.md):
 
-`FILES_CHANGED` (walkthrough.md jest raportem):
-
-- `contextor/mcp/analysis_jobs.py`
-- `contextor/mcp/docs/analyze_project.json`
-- `contextor/mcp/docs/analyze_layer.json`
-- `contextor/mcp/docs/analyze_single_file.json`
-- `tests/mcp/tools/test_analysis_status_concurrency.py`
+- `contextor/core/api/facade.py`
+- `tests/test_cancellation.py`
 
 ## ACTUAL_DIFF / FULL_DIFFS
 
 ```diff
-diff --git a/contextor/mcp/analysis_jobs.py b/contextor/mcp/analysis_jobs.py
-index 5bbb002..f3c5713 100644
---- a/contextor/mcp/analysis_jobs.py
-+++ b/contextor/mcp/analysis_jobs.py
-@@ -39,8 +39,8 @@ def request_analysis_shutdown(
-     *,
-     timeout: float = 1.5,
- ) -> int:
--    _analysis_shutdown_event.set()
-     with _analysis_job_lock:
-+        _analysis_shutdown_event.set()
-         tasks = tuple(_analysis_tasks.values())
-     deadline = time.monotonic() + max(
-         0.0,
-@@ -471,6 +471,16 @@ def _start_analysis_job(
-     request_identity = (operation, target, request_excludes)
-     repo_key = str(root)
-     with _analysis_job_lock:
-+        if _analysis_shutdown_event.is_set():
-+            return {
-+                "status": "rejected",
-+                "reason": "analysis_shutdown_requested",
-+                "reused": False,
-+                "message": (
-+                    "The analysis service is shutting down "
-+                    "and cannot accept analysis requests."
-+                ),
-+            }
-         active_id = _analysis_jobs_by_repo.get(repo_key)
-         active_task = _analysis_tasks.get(active_id) if active_id else None
-         if active_id and active_task is not None and active_task.is_alive():
-diff --git a/contextor/mcp/docs/analyze_layer.json b/contextor/mcp/docs/analyze_layer.json
-index 76c5a38..584c136 100644
---- a/contextor/mcp/docs/analyze_layer.json
-+++ b/contextor/mcp/docs/analyze_layer.json
-@@ -10,7 +10,8 @@
-     "exclude_paths (array of strings or null, optional, default null): additional exclusions; null preserves existing default behavior."
-   ],
-   "behavior": [
--    "1. Starts layer-scoped analysis asynchronously and returns job identity and status immediately.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, status, and results are polled through get_analysis_status.\n4. Exclusions are merged with existing configuration for this run only without altering persistent defaults. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates."
-+    "1. Starts layer-scoped analysis asynchronously and returns job identity and status immediately.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, status, and results are polled through get_analysis_status.\n4. Exclusions are merged with existing configuration for this run only without altering persistent defaults. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates.",
-+    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false."
-   ],
-   "freshness": [],
-   "errors": [],
-diff --git a/contextor/mcp/docs/analyze_project.json b/contextor/mcp/docs/analyze_project.json
-index 0250bef..1448f73 100644
---- a/contextor/mcp/docs/analyze_project.json
-+++ b/contextor/mcp/docs/analyze_project.json
-@@ -10,7 +10,8 @@
-   ],
-   "behavior": [
-     "After the durable committed snapshot is saved, FULL publication submits the exact state_id and revision to the existing LIVE mutation queue with a deterministic generation idempotency key. The service acknowledges admission before loading the snapshot; its existing mutation worker performs committed-snapshot validation and installation. The analysis job may complete while publication remains pending_verification. The original synchronous publish API remains available to other consumers.",
--    "1. Starts global architectural analysis asynchronously/non-blocking and immediately returns job identity and initial status.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request is rejected with status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, completion, and coverage metrics are read through get_analysis_status.\n4. Tool does not require the LLM to poll source files directly.\n5. Initial queued acceptance is durably persisted before the worker starts. After acceptance, running, progress, and terminal job-metadata persistence are best-effort observability updates; failure to persist those updates does not abort an otherwise valid repository analysis. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates."
-+    "1. Starts global architectural analysis asynchronously/non-blocking and immediately returns job identity and initial status.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request is rejected with status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Progress, completion, and coverage metrics are read through get_analysis_status.\n4. Tool does not require the LLM to poll source files directly.\n5. Initial queued acceptance is durably persisted before the worker starts. After acceptance, running, progress, and terminal job-metadata persistence are best-effort observability updates; failure to persist those updates does not abort an otherwise valid repository analysis. If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates.",
-+    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false."
-   ],
-   "freshness": [],
-   "errors": [],
-diff --git a/contextor/mcp/docs/analyze_single_file.json b/contextor/mcp/docs/analyze_single_file.json
-index fc2d0b4..1bbbd48 100644
---- a/contextor/mcp/docs/analyze_single_file.json
-+++ b/contextor/mcp/docs/analyze_single_file.json
-@@ -10,7 +10,8 @@
-     "exclude_paths (array of strings or null, optional, default null): additional exclusions; null preserves existing default behavior."
-   ],
-   "behavior": [
--    "1. Starts deep analysis for a single Python file asynchronously and returns job identity and initial status.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Deep analysis semantics match existing single-file analysis implementation.\n4. Progress, status, and completion are polled through get_analysis_status.\n5. Tool triggers architectural analysis and does not replace bounded implementation retrieval (get_symbol_implementation) or textual search (search_source). If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates."
-+    "1. Starts deep analysis for a single Python file asynchronously and returns job identity and initial status.\n2. A live job is reused only for the same operation, target, and ordered sequence of additional exclusions; null and an empty exclusion list have the same request identity. A different request returns status='rejected', reason='another_analysis_active', and active_job_id. An unreadable or inconsistent active record does not permit a new job.\n3. Deep analysis semantics match existing single-file analysis implementation.\n4. Progress, status, and completion are polled through get_analysis_status.\n5. Tool triggers architectural analysis and does not replace bounded implementation retrieval (get_symbol_implementation) or textual search (search_source). If worker start raises, in-memory registration is rolled back and a failed record is written on a best-effort basis; the original start exception propagates.",
-+    "Once analysis shutdown has been requested, analysis admission rejects new and repeated requests with status='rejected', reason='analysis_shutdown_requested', and reused=false."
-   ],
-   "freshness": [],
-   "errors": [],
-diff --git a/tests/mcp/tools/test_analysis_status_concurrency.py b/tests/mcp/tools/test_analysis_status_concurrency.py
-index 37a2ec7..8df86be 100644
---- a/tests/mcp/tools/test_analysis_status_concurrency.py
-+++ b/tests/mcp/tools/test_analysis_status_concurrency.py
-@@ -170,6 +170,76 @@ def test_analysis_admission__worker_completion_clears_request_identity(held_anal
-         assert str(root) not in analysis_jobs._analysis_jobs_by_repo
+diff --git a/contextor/core/api/facade.py b/contextor/core/api/facade.py
+index 6432926..85e9ad4 100644
+--- a/contextor/core/api/facade.py
++++ b/contextor/core/api/facade.py
+@@ -514,6 +514,16 @@ class _StagedProgress:
+         self._current_stage = 0
+         self._label = "Preparing analysis"
+         self._log = log
++        self._cancellation_enabled = True
++
++    def enter_non_cancellable_phase(self) -> None:
++        if not self._cancellation_enabled:
++            return
++
++        if not self._emit(0.0, self._label):
++            raise AnalysisCancelled()
++
++        self._cancellation_enabled = False
+ 
+     def begin(self, label: str):
+         """Start a stage and return its bounded item-level progress callback."""
+@@ -545,7 +555,10 @@ class _StagedProgress:
+         total = self._total_stages * self._SCALE
+         message = f"Step {self._current_stage}/{self._total_stages}: {self._label} — {detail}"
+         result = self._callback(completed, total, message)
+-        return result is not False
++        return (
++            not self._cancellation_enabled
++            or result is not False
++        )
  
  
-+def test_analysis_admission__shutdown_rejects_all_operations(tmp_path, monkeypatch):
-+    shutdown = threading.Event()
-+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+ class ContextorFacade:
+@@ -1623,6 +1636,7 @@ class ContextorFacade:
+                         f"{module_id}"
+                     )
+ 
++            progress.enter_non_cancellable_phase()
+             component_started = time.monotonic()
+             meta = save_engine_state(
+                 state,
+diff --git a/tests/test_cancellation.py b/tests/test_cancellation.py
+index fa35633..3b6317c 100644
+--- a/tests/test_cancellation.py
++++ b/tests/test_cancellation.py
+@@ -35,6 +35,53 @@ def test_checkpoint_raises_when_cancelled():
+         checkpoint(lambda *_: False, "working")
+ 
+ 
++def test_staged_progress_rejects_cancellation_before_commit():
++    from contextor.core.api.facade import _StagedProgress
 +
-+    def unexpected_start(*args, **kwargs):
-+        pytest.fail("Shutdown admission started a worker.")
++    progress = _StagedProgress(lambda *_: False, total_stages=2)
 +
-+    monkeypatch.setattr(threading.Thread, "start", unexpected_start)
-+
-+    assert analysis_jobs.request_analysis_shutdown() == 0
-+    assert shutdown.is_set()
-+
-+    for operation, target in (
-+        ("project", None),
-+        ("layer", tmp_path / "pkg"),
-+        ("single_file", tmp_path / "module.py"),
-+    ):
-+        result = analysis_jobs._start_analysis_job(operation, tmp_path, target)
-+        assert result["status"] == "rejected"
-+        assert result["reason"] == "analysis_shutdown_requested"
-+        assert result["reused"] is False
-+        assert "job_id" not in result
-+
-+    assert not analysis_jobs._analysis_job_dir(tmp_path).exists()
-+
-+    with analysis_jobs._analysis_job_lock:
-+        assert str(tmp_path) not in analysis_jobs._analysis_jobs_by_repo
-+        assert not analysis_jobs._analysis_tasks
-+        assert not analysis_jobs._analysis_requests
++    with pytest.raises(AnalysisCancelled):
++        progress.enter_non_cancellable_phase()
 +
 +
-+def test_analysis_admission__shutdown_rejects_reuse(held_analysis_worker, monkeypatch):
-+    root, entered, release, calls = held_analysis_worker
++def test_staged_progress_preserves_progress_after_commit():
++    from contextor.core.api.facade import _StagedProgress
 +
-+    shutdown = threading.Event()
-+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
++    cancelled = False
++    calls = []
 +
-+    first = analysis_jobs._start_analysis_job("project", root)
-+    assert entered.wait(timeout=5)
++    def callback(*args):
++        calls.append(args)
++        return not cancelled
 +
-+    job_id = first["job_id"]
++    progress = _StagedProgress(callback, total_stages=2)
++    progress.begin("Preparing")
 +
-+    with analysis_jobs._analysis_job_lock:
-+        task = analysis_jobs._analysis_tasks[job_id]
++    progress.enter_non_cancellable_phase()
 +
-+    try:
-+        assert analysis_jobs.request_analysis_shutdown(timeout=0) == 1
-+        assert shutdown.is_set()
++    cancelled = True
++    previous_count = len(calls)
 +
-+        result = analysis_jobs._start_analysis_job("project", root)
++    items = progress.begin("Finalizing")
++    assert items(1, 2, "item") is True
++    progress.finish()
 +
-+        assert result["status"] == "rejected"
-+        assert result["reason"] == "analysis_shutdown_requested"
-+        assert result["reused"] is False
-+        assert len(calls) == 1
-+
-+        with analysis_jobs._analysis_job_lock:
-+            assert analysis_jobs._analysis_tasks[job_id] is task
-+            assert analysis_jobs._analysis_jobs_by_repo[str(root)] == job_id
-+            assert job_id in analysis_jobs._analysis_requests
-+
-+        assert len(list(analysis_jobs._analysis_job_dir(root).glob("*.json"))) == 1
-+
-+    finally:
-+        release.set()
-+        task.join(timeout=5)
-+
-+    assert not task.is_alive()
++    assert len(calls) == previous_count + 3
++    assert calls[-1][0] == calls[-1][1]
 +
 +
- def _create_job(
-     root: Path,
-     job_id_suffix: int,
++def test_staged_progress_does_not_swallow_callback_failure():
++    from contextor.core.api.facade import _StagedProgress
++
++    def callback(*args):
++        raise RuntimeError("callback failed")
++
++    progress = _StagedProgress(callback, total_stages=2)
++
++    with pytest.raises(RuntimeError, match="callback failed"):
++        progress.enter_non_cancellable_phase()
++
++
+ def test_checkpoint_is_a_noop_without_a_callback():
+     checkpoint(None, "working")
+ 
 ```
