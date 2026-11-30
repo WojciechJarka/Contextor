@@ -155,11 +155,19 @@ def test_analysis_admission__worker_completion_clears_request_identity(held_anal
     root, entered, release, _ = held_analysis_worker
     first = analysis_jobs._start_analysis_job("project", root)
     assert entered.wait(timeout=5)
-    release.set()
+    job_id = first["job_id"]
     with analysis_jobs._analysis_job_lock:
-        task = analysis_jobs._analysis_tasks[first["job_id"]]
+        task = analysis_jobs._analysis_tasks[job_id]
+
+    release.set()
     task.join(timeout=5)
-    assert first["job_id"] not in analysis_jobs._analysis_requests
+
+    assert not task.is_alive()
+
+    with analysis_jobs._analysis_job_lock:
+        assert job_id not in analysis_jobs._analysis_requests
+        assert job_id not in analysis_jobs._analysis_tasks
+        assert str(root) not in analysis_jobs._analysis_jobs_by_repo
 
 
 def _create_job(
