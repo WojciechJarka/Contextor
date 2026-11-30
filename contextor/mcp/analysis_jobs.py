@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 import sys
@@ -16,7 +17,8 @@ from contextor.mcp.query_helpers import bounded_items
 from contextor.mcp_process_registry import registry_dir
 
 
-_analysis_lock = threading.Lock()
+_analysis_lock = threading.Condition()
+_analysis_execution_active = False
 _analysis_job_lock = threading.RLock()
 _analysis_tasks: dict[str, threading.Thread] = {}
 _analysis_jobs_by_repo: dict[str, str] = {}
@@ -28,6 +30,31 @@ _ANALYSIS_JOB_REPLACE_RETRY_SECONDS = 0.05
 
 def _analysis_shutdown_requested() -> bool:
     return _analysis_shutdown_event.is_set()
+
+
+@contextmanager
+def _analysis_execution():
+    global _analysis_execution_active
+
+    with _analysis_lock:
+        _analysis_lock.wait_for(
+            lambda: (
+                _analysis_shutdown_requested()
+                or not _analysis_execution_active
+            )
+        )
+
+        if _analysis_shutdown_requested():
+            raise AnalysisCancelled("Analysis cancelled before execution.")
+
+        _analysis_execution_active = True
+
+    try:
+        yield
+    finally:
+        with _analysis_lock:
+            _analysis_execution_active = False
+            _analysis_lock.notify_all()
 
 
 def _analysis_progress_callback(
@@ -43,6 +70,8 @@ def request_analysis_shutdown(
     with _analysis_job_lock:
         _analysis_shutdown_event.set()
         tasks = tuple(_analysis_tasks.values())
+    with _analysis_lock:
+        _analysis_lock.notify_all()
     deadline = time.monotonic() + max(
         0.0,
         timeout,
@@ -239,9 +268,7 @@ async def _run_analysis_worker(
     effective_log = log or _stderr_log
 
     def run() -> dict:
-        with _analysis_lock:
-            if _analysis_shutdown_requested():
-                raise AnalysisCancelled("Analysis cancelled before execution.")
+        with _analysis_execution():
             previous_cache = os.environ.get("CONTEXTOR_CACHE_DIR")
             previous_registry = os.environ.get("CONTEXTOR_MCP_PROCESS_REGISTRY")
             os.environ["CONTEXTOR_CACHE_DIR"] = str(_mcp_cache_root(root))

@@ -308,6 +308,105 @@ def test_analysis_worker__shutdown_prevents_execution(tmp_path, monkeypatch, ope
         )
 
 
+def test_analysis_execution__serializes_workers(monkeypatch):
+    shutdown = threading.Event()
+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+
+    waiting = threading.Event()
+    entered = threading.Event()
+    original_wait = analysis_jobs._analysis_lock.wait
+
+    def observed_wait(*args, **kwargs):
+        waiting.set()
+        return original_wait(*args, **kwargs)
+
+    monkeypatch.setattr(analysis_jobs._analysis_lock, "wait", observed_wait)
+
+    def worker():
+        with analysis_jobs._analysis_execution():
+            entered.set()
+
+    task = threading.Thread(target=worker, daemon=True)
+
+    try:
+        with analysis_jobs._analysis_execution():
+            task.start()
+            assert waiting.wait(timeout=5)
+            assert not entered.is_set()
+    finally:
+        task.join(timeout=5)
+
+    assert not task.is_alive()
+    assert entered.is_set()
+    assert not analysis_jobs._analysis_execution_active
+
+
+def test_analysis_execution__shutdown_wakes_waiter(monkeypatch):
+    from contextor.core.errors import AnalysisCancelled
+
+    shutdown = threading.Event()
+    monkeypatch.setattr(analysis_jobs, "_analysis_shutdown_event", shutdown)
+
+    waiting = threading.Event()
+    entered = threading.Event()
+    cancelled = threading.Event()
+
+    original_wait = analysis_jobs._analysis_lock.wait
+
+    def observed_wait(*args, **kwargs):
+        waiting.set()
+        return original_wait(*args, **kwargs)
+
+    monkeypatch.setattr(analysis_jobs._analysis_lock, "wait", observed_wait)
+
+    def worker():
+        try:
+            with analysis_jobs._analysis_execution():
+                entered.set()
+        except AnalysisCancelled:
+            cancelled.set()
+
+    task = threading.Thread(target=worker, daemon=True)
+
+    try:
+        with analysis_jobs._analysis_execution():
+            task.start()
+            assert waiting.wait(timeout=5)
+
+            analysis_jobs.request_analysis_shutdown(timeout=0)
+
+            task.join(timeout=5)
+
+            assert not task.is_alive()
+            assert cancelled.is_set()
+            assert not entered.is_set()
+
+            assert analysis_jobs._analysis_execution_active
+    finally:
+        task.join(timeout=5)
+
+    assert not analysis_jobs._analysis_execution_active
+
+
+def test_analysis_execution__exception_releases_execution(monkeypatch):
+    monkeypatch.setattr(
+        analysis_jobs, "_analysis_shutdown_event", threading.Event()
+    )
+
+    with pytest.raises(RuntimeError, match="execution failed"):
+        with analysis_jobs._analysis_execution():
+            raise RuntimeError("execution failed")
+
+    with analysis_jobs._analysis_lock:
+        assert not analysis_jobs._analysis_execution_active
+
+    with analysis_jobs._analysis_execution():
+        with analysis_jobs._analysis_lock:
+            assert analysis_jobs._analysis_execution_active
+
+    assert not analysis_jobs._analysis_execution_active
+
+
 def _create_job(
     root: Path,
     job_id_suffix: int,
