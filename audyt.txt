@@ -63,9 +63,267 @@ hipoteza do sprawdzenia i ewentualnej naprawy (moze być częściowo lub całkow
 
 
 
+OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+Do zweryfikowania przed startem
+Czy AnalysisCancelled dziedziczy po Exception. Jeśli tak, _execute_analysis_job zapisze anulowanie jako failed.
+Czy ContextorFacade.analyze_single_file przyjmuje progress_callback. Dla analyze_layer przyjmuje.
+Skąd pule procesów w indekserze biorą katalog cache. Mutacja os.environ może być konieczna, bo procesy potomne dziedziczą środowisko (patrz 3.1).
+Skąd biorą się 2 ostrzeżenia z testów. Podejrzewam niezarejestrowany znacznik live, bo znacznik jest użyty 28 razy, a w zrzucie nie widziałem konfiguracji pytest.
+Czy narzędzia synchroniczne (np. update_file) są uruchamiane w puli wątków, czy na pętli zdarzeń FastMCP.
+Faza 0: siatka bezpieczeństwa (1-2 dni)
 
+0.1 Konfiguracja pytest (P0, S)
 
+Dodaj pyproject.toml (lub pytest.ini) z zarejestrowanymi znacznikami live, slow, windows_only, posix_only oraz --strict-markers.
+Zdiagnozuj dwa ostrzeżenia, a potem włącz filterwarnings = error.
+Gotowe, gdy: pytest -q kończy się z 0 ostrzeżeń.
 
+0.2 Profil czasu (P0, S)
+
+Uruchom pytest --durations=40 i zapisz wynik jako bazę.
+Najwięcej time.sleep mają: test_live_state_ipc.py (19), test_h3a_workspace_canonical_freshness.py (17), test_cached_facts_live_analytics.py (10), test_live_watcher_startup_reconciliation.py (8).
+Gotowe, gdy: masz listę 40 najwolniejszych testów z podziałem na przyczyny (sleep, subprocess, pula procesów, IPC).
+
+0.3 CI na Windows i Linuksie (P0, M)
+
+Pierwszy przebieg na Linuksie wykaże problemy przenośności. Zbierz listę, jeszcze nic nie naprawiaj.
+W kodzie jest ok. 70 odniesień do sys.platform/win32/winreg/windll. Jedyny skip w Twoim przebiegu to kontrakt uprawnień POSIX, który na Linuksie w końcu się wykona.
+Gotowe, gdy: macierz CI działa, a znane awarie są wpisane jako zadania.
+
+0.4 Baza pokrycia (P1, S)
+
+coverage run --branch -m pytest, raport per moduł. Bez bramki na tym etapie, samo zapisanie liczb.
+Szczególnie analysis_jobs.py, mcp/runtime.py, scc.py, resolver.py, facade.py.
+Faza 1: błędy poprawności w analysis_jobs.py (3-5 dni)
+
+1.1 Deduplikacja zadań (P0, M)
+
+Dowód: _start_analysis_job kluczuje wyłącznie po str(root). Wywołanie analyze_layer podczas działającego analyze_project zwraca zadanie projektu z reused=True. Istniejący test pokrywa tylko project/project.
+Zmiana: zadanie już zapisuje operation, target i exclude_paths, więc schemat się nie zmienia. Wylicz sygnaturę (operation, target, tuple(sorted(normalized_excludes))) i porównaj z aktywnym zadaniem:
+ta sama sygnatura → reused=True,
+inna → odpowiedź {"status": "rejected", "reason": "another_analysis_active", "active_job": {...}, "requested": {...}} bez uruchamiania czegokolwiek.
+Dodaj exclude_paths do _public_job, żeby klient widział różnicę.
+Zaktualizuj errors w plikach analyze_*.json (dziś puste).
+Testy (nowe): layer podczas project, project podczas layer, layer A podczas layer B, ta sama warstwa z innymi excludes, ta sama sygnatura.
+Uwaga: facade bierze lease z timeoutem 10 s (acquire_full_analysis(..., timeout=10.0)), więc równoległe zadanie nie zawsze byłoby po prostu opóźnione. Sprawdź, co się dzieje po timeoucie, i uwzględnij to w komunikacie.
+
+1.2 Nieczytelny plik żywego zadania (P0, S)
+
+Dowód: gdy _read_analysis_job zwróci None, kod przechodzi do startu nowego zadania mimo żywego wątku.
+Zmiana: trzymaj w pamięci ostatni zapisany słownik zadania (_analysis_job_snapshots[job_id]). Gdy odczyt z dysku zawiedzie, użyj migawki, a jeśli jej nie ma, zwróć status: "busy". Nigdy nie startuj drugiego zadania, gdy wątek żyje.
+Test: monkeypatch na _read_analysis_job zwracające None przy żywym zadaniu.
+
+1.3 Atomowość startu (P1, S)
+
+Dowód: kolejność to zapis pliku, utworzenie wątku, rejestracja, start(). Wyjątek w task.start() lub zapisie zostawia osierocone wpisy i plik queued.
+Zmiana: try/except wokół całości. Przy błędzie wycofaj wpisy ze słowników, oznacz plik failed (best effort) i zwróć strukturalny błąd.
+Testy: Thread.start rzucające RuntimeError; _write_analysis_job rzucające OSError.
+
+1.4 Anulowanie dla layer i single_file (P1, S-M)
+
+Dowód: progress_callback i is_cancelled dostaje tylko gałąź project. Przy shutdownie (limit 1,5 s) zadania warstwy i pliku nie reagują.
+Zmiana: przekaż progress_callback=_analysis_progress_callback do analyze_layer (parametr istnieje) i do analyze_single_file [do weryfikacji]. Złap AnalysisCancelled osobno i ustaw status cancelled.
+Test: ustaw _analysis_shutdown_event w trakcie zadania warstwy i sprawdź status cancelled.
+
+1.5 Odmowa startu po shutdownie (P2, S)
+
+Na początku _start_analysis_job sprawdź _analysis_shutdown_event.is_set() i zwróć rejected.
+
+1.6 Zadania innych procesów po awarii (P2, M)
+
+Dowód: _active_analysis_jobs odrzuca martwe zadania tylko dla własnego PID. Zadanie running po awarii innego procesu wygląda na aktywne bez końca.
+Zmiana: sprawdzaj żywotność właściciela istniejącym mechanizmem tożsamości procesu (w repo są testy reused_pid_is_identity_mismatch, więc coś takiego już jest) lub heartbeat po updated_at z limitem czasu.
+Test: plik zadania z owner_pid martwego procesu.
+
+1.7 Biała lista przy scalaniu wyniku (P2, S)
+
+Dowód: job = {**job, **(analysis_outcome or {}), ...} pozwala wynikowi nadpisać dowolny klucz (job_id, owner_pid).
+Zmiana: scalaj tylko skipped_python_files i klucze live_publish_*.
+
+1.8 Higiena plików zadań (P3, M)
+
+Retencja (np. ostatnie 50 zadań lub 14 dni) i usuwanie starych *.tmp przy starcie.
+_latest_analysis_job robi stat na każdym pliku przy każdym wywołaniu, więc ogranicz to po retencji.
+Faza 2: warstwa narzędzi i kontrakt błędów (2-3 dni)
+
+2.1 Wspólna walidacja (P1, M)
+
+Dowód: narzędzia sprawdzają tylko is_dir()/is_file(), a właściwa walidacja (_resolve_repository_target, _analysis_filters) dzieje się dopiero w wątku roboczym. Błędne wejście tworzy więc zadanie i plik na dysku, a błąd widać dopiero w statusie.
+Zmiana: wydziel publiczny moduł (np. contextor/core/target_validation.py) z tymi dwiema funkcjami i wywołuj je synchronicznie w analyze_layer, analyze_single_file i analyze_project przed _start_analysis_job. Jedno źródło reguł dla facade i narzędzi.
+Testy: ../, ścieżka absolutna, katalog równy rootowi, 501 excludes, element nie-string, symlink (z skipif na Windowsie bez uprawnień).
+
+2.2 Jednolity kontrakt błędów (P1, M)
+
+Dowód: analyze_* zwracają "Error: ..." jako zwykły string, get_module_blast_radius ma _json_error, update_file zwraca JSON ze statusem.
+Zmiana: {"status": "error", "error": {"code": "...", "message": "..."}} wszędzie, z krótką tabelą kodów w *.json.
+Ryzyko: istniejące testy i prompty klientów mogą zakładać stringi. Wprowadzaj po jednym narzędziu na PR i przeszukaj testy pod kątem "Error:".
+
+2.3 update_file: walidacja przed inicjalizacją (P2, S)
+
+Dowód: get_or_init_engine(root) wykonuje się przed sprawdzeniem target_file.relative_to(root), więc inicjalizacja silnika dla dowolnego repo_path zachodzi, zanim cel zostanie odrzucony.
+Zmiana: sprawdź cel najpierw, dopiero potem silnik. Błędy zwracaj kodem (2.2) zamiast str(e).
+
+2.4 Osłona przed zbyt szerokim rootem (P2, S)
+
+Odrzucaj korzeń dysku i katalog domowy jako repo_path (halucynacja agenta, np. ~ lub /), chyba że ustawiono jawną zmienną zgody.
+Opcjonalnie CONTEXTOR_ALLOWED_ROOTS jako lista dozwolonych korzeni (domyślnie wyłączona, bo to narzędzie lokalne).
+Faza 3: stan globalny i współbieżność (4-7 dni)
+
+3.1 Mutacja os.environ w wątku roboczym (P1, L)
+
+Dowód: _run_analysis_worker ustawia CONTEXTOR_CACHE_DIR i CONTEXTOR_MCP_PROCESS_REGISTRY, a potem je przywraca. _mcp_cache_root(root) ignoruje root. Przywracanie rejestru jest niesymetryczne.
+Nie usuwaj na ślepo. Najpierw ustal, czy procesy potomne (pula indeksera) odczytują te zmienne. Jeśli tak, środowisko jest mechanizmem przekazywania konfiguracji i trzeba je zastąpić jawnym parametrem (argument inicjalizatora puli).
+Plan:
+Zinwentaryzuj odczyty obu zmiennych (app_cache_dir, registry_dir, indekser).
+Wprowadź jawny obiekt konfiguracji przekazywany do facade, a w paths tylko ContextVar z priorytetem nad środowiskiem.
+Przekaż wartości do procesów potomnych przez inicjalizator puli.
+Usuń mutację.
+Złagodzenie na już: jeden menedżer kontekstu _scoped_env(**vars) z symetrycznym przywracaniem i testem.
+
+3.2 Globalny _analysis_lock (P2, S po 3.1)
+
+Dziś analizy różnych repo szeregują się na jednym zamku, najpewniej właśnie przez globalne środowisko. Po 3.1 zamień na zamek per repo.
+
+3.3 Zamek ogólny trzyma operacje I/O (P2, M)
+
+Dowód: _write_analysis_job wykonuje zapis pliku i time.sleep (do 3 × 50 ms) pod _analysis_job_lock, który blokuje też odczyty statusu i shutdown.
+Zmiana: zamek tylko na mutację słowników. Zapis atomowy poza zamkiem, z zamkiem per zadanie.
+Siatka: test_analysis_status_concurrency.py (ok. 1500 linii).
+
+3.4 Publiczne API runtime zamiast grzebania w prywatnych słownikach (P2, M)
+
+Dowód: analysis_jobs.py i update_file.py modyfikują mcp_runtime._live_engines i _live_engine_revisions wprost (w transakcji, więc bezpiecznie, ale sprzężenie jest silne). Testy czyszczą _analysis_jobs_by_repo w co najmniej 8 miejscach.
+Zmiana: mcp_runtime.invalidate_engine(root), record_revision(root, rev), reset_for_tests() oraz autouse fixture w conftest.py.
+
+3.5 Wyciek klucza do pamięci i logów (P3, S)
+
+session_id składa authkey_hex do łańcucha trzymanego w _live_sessions. Zastąp skrótem (sha256) i sprawdź, czy żadna diagnostyka nie wypisuje tego słownika.
+_engine_cache_locks rośnie bez czyszczenia. Dodaj sprzątanie lub limit.
+
+3.6 Publiczna nazwa punktu wejścia (P3, S)
+
+Dodaj start_analysis_job jako alias i migruj narzędzia po jednym. Zostaw _start_analysis_job, bo testy go podmieniają.
+Faza 4: zdrowie kodu (ciągłe, 2-3 tygodnie)
+
+4.1 Polityka wyjątków (P1, L)
+
+251 except Exception, z czego 157 w postaci except Exception:. Napisz skrypt klasyfikujący: (a) granica narzędzia MCP (zostaje), (b) telemetria best effort (zostaje, log na poziomie debug), (c) cicha pochłonięta logika (do naprawy).
+Włącz ruff z regułami BLE001, S110, E722. Zacznij od zamrożonej listy wyjątków per plik i zmniejszaj ją (ratchet).
+
+4.2 Typowanie (P2, L)
+
+Tylko ok. 48% definicji ma adnotację zwrotną. Wprowadź mypy stopniowo: mcp/*, core/api/facade.py, analysis_jobs.py, potem reszta.
+W analysis_jobs.py zastąp surowe słowniki TypedDict AnalysisJob i Literal dla statusów (literówki w kluczach znikną na etapie sprawdzania typów).
+
+4.3 DRY w polach live_publish_* (P2, S-M)
+
+Te same pola są przepisywane w _public_job, _start_analysis_job, _run_analysis_worker i _execute_analysis_job. Wprowadź stałą LIVE_PUBLISH_FIELDS i LivePublishOutcome.from_result(result).
+
+4.4 Podział największych modułów (P3, XL, po jednym na PR)
+
+Kolejność: package_model.py (3956 linii), ipc.py (3278), indexer.py (3176), store.py (2671), gui.py (2516), facade.py (2437), graph_analytics.py (2405).
+Metoda: wydzielenie bez zmiany zachowania, reeksport ze starego modułu i aktualizacja celów monkeypatch w tym samym PR. Jeden moduł naraz.
+
+4.5 Nazwy kolidujące (P3, M)
+
+Po cztery pliki engine.py i runtime.py, po trzy imports.py, po dwa cycles.py. Zmień nazwy na opisowe (mcp/runtime.py → mcp/engine_runtime.py). Rób to po 4.4, żeby nie mnożyć konfliktów.
+
+4.6 Drobne porządki (P3, S)
+
+Nieużywany parametr root w _mcp_cache_root, puste bloki w analysis_jobs.py, wersja __version__ = "1.0.4" zduplikowana w cli.py, więc weź ją z importlib.metadata. Uruchom vulture i potwierdź martwy kod, zanim cokolwiek usuniesz.
+Faza 5: testy (równolegle, 2-3 tygodnie)
+
+5.1 Szybka pętla (P0, M)
+
+Znacznik slow dla testów z Fazy 0.2. Cel: pytest -m "not slow" poniżej ok. 5 minut. Pełny zestaw zostaje bramką przed wydaniem.
+Zamień time.sleep na pomocnik wait_until(predicate, timeout, interval) z threading.Event tam, gdzie się da. Zacznij od plików z listy w 0.2.
+
+5.2 Testy właściwościowe (P1, M)
+
+Dodaj hypothesis jako zależność deweloperską.
+SCC względem implementacji referencyjnej na losowych grafach skierowanych (pętle własne, węzły izolowane, krawędzie do węzłów bez własnej listy sąsiedztwa; scc.py jawnie obsługuje te przypadki).
+_analysis_filters: wynik nigdy nie wychodzi poza root, normalizacja jest idempotentna.
+Trie w resolver.py względem rozwiązania siłowego.
+Maszyna stanów zadań (RuleBasedStateMachine): dowolna sekwencja start/koniec/shutdown nigdy nie daje dwóch aktywnych zadań na repo.
+
+5.3 Testy mutacyjne (P2, M)
+
+mutmut (na Linuksie/CI) dla małych, krytycznych modułów: scc.py, resolver.py, _analysis_filters, logika deduplikacji. Cel to ocena siły testów, nie bramka. Uruchamiaj nocnie.
+
+5.4 Kruche testy (P2, M)
+
+Testy typu inspect.getsource(ContextorGUI.analyze) z asercją na łańcuch w kodzie źródłowym zamień na testy zachowania (atrapa facade, sprawdzenie kolejności wywołań).
+
+5.5 Porządek w nazwach (P3, M)
+
+Pliki test_p1d3_d2b2_*, test_h3a_* zmień na opisowe, a test_mcp_regressions.py (ponad 7 tys. linii) podziel per narzędzie. Zachowaj mapę starych nazw w dokumentacji.
+
+5.6 Korpus rzeczywistych repozytoriów (P1, L)
+
+Dziś testy opierają się głównie na małych repo z tmp_path. Dodaj 3-5 przypiętych projektów open source (lub generator syntetycznych) i testy złotych plików na kluczowych metrykach, plus budżet wydajności (czas i pamięć dla N modułów).
+
+5.7 Pokrycie jako ratchet (P2, S)
+
+Po 0.4 wprowadź bramkę „pokrycie nie spada“ dla analysis_jobs.py, runtime.py, facade.py.
+Faza 6: przenośność i pakowanie (1-2 tygodnie)
+
+6.1 Linux/macOS (P2, L)
+
+Napraw awarie z 0.3. Ukryj elementy Windows za adapterem platformy: autostart (rejestr dziś, dodatkowo systemd --user lub launchd), ścieżka interpretera.
+Dowód: _pythonw_path() zakłada .venv/Scripts/pythonw.exe w katalogu pakietu.
+Upewnij się, że test kontraktu uprawnień POSIX (mcp_backend_secret) działa w CI na Linuksie.
+
+6.2 Pakowanie (P1, M)
+
+pyproject.toml z console_scripts (contextor), usunięcie hacka sys.path.insert z main.py po przejściu na instalację pip install -e ..
+
+6.3 Dokumentacja (P1, M)
+
+README, LICENSE, CHANGELOG, ARCHITECTURE.md (warstwy: core, facade, MCP, GUI) i krótki THREAT_MODEL.md: lokalny użytkownik, stdio domyślnie, token bearer dla HTTP, wywołujący to LLM.
+
+6.4 Backend HTTP (P2, S)
+
+Dowód: host pochodzi z CONTEXTOR_MCP_HOST (domyślnie 127.0.0.1), a jedyną barierą po zmianie hosta jest token.
+Zmiana: odmawiaj lub ostrzegaj głośno przy hoście innym niż loopback bez jawnej zmiennej zgody. Dodaj pip-audit do CI.
+Faza 7: walidacja wartości produktowej (równolegle, 1-2 tygodnie)
+
+7.1 Benchmark wpływu na agenta (P0 strategicznie, L)
+
+Zestaw 10-20 zadań na 3-5 repozytoriach: pytania o blast radius, „gdzie jest używane X“, wpływ refaktoru, diagnoza cyklu.
+Porównanie: ten sam agent z narzędziem i bez, minimum 3 przebiegi na zadanie. Metryki: poprawność, tokeny, liczba wywołań narzędzi, czas, liczba błędnych twierdzeń.
+Z góry zapisz kryterium decyzji (np. „co najmniej X% mniej tokenów przy nie gorszej poprawności“), zanim zobaczysz wyniki.
+
+7.2 Decyzja o zakresie (P1, M)
+
+Na korpusie z 5.6 zmierz, ile ostrzeżeń generuje cycle_semantics (ok. 15 tys. linii), ile zmienia decyzje i jaki jest odsetek fałszywych alarmów. Jeśli nie umiesz tego zmierzyć, ukryj za flagą i wyłącz z domyślnej ścieżki.
+Przejrzyj infrastrukturę (ok. 18 tys. linii: rejestry, leasy, IPC, backend trwały). Zdefiniuj „tryb lekki“ dla stdio i jednego użytkownika bez backendu trwałego i obserwatora.
+Kolejność i zależności
+Etap	Zawartość	Zależy od	Szac. (1 osoba)
+1	Faza 0		1-2 dni
+2	1.1-1.4 + testy	0.1	3-4 dni
+3	2.1-2.3, 1.5-1.8	1.1	3-4 dni
+4	5.1, 5.2 (SCC, filtry)	0.2	4-5 dni
+5	3.1-3.4	1.x, 5.1	4-7 dni
+6	7.1 benchmark		równolegle, 1-2 tyg.
+7	4.1-4.3	0.1	ciągle
+8	6.x przenośność	0.3	1-2 tyg.
+9	4.4-4.5, 5.5	5.1, 4.2	tygodnie, tylko jeśli benchmark 7.1 wypadnie dobrze
+
+Szacunki są przybliżone i zakładają znajomość kodu. Wynik 7.1 powinien zdecydować o tym, czy etap 9 w ogóle ma sens.
+
+Główne ryzyka
+Przenoszenie funkcji psuje monkeypatch. Zawsze reeksport i aktualizacja celów w tym samym PR.
+Usunięcie mutacji środowiska może zepsuć procesy potomne. Najpierw inwentaryzacja (3.1), potem zmiana.
+Zmiana kontraktu błędów może zaskoczyć klientów. Jedno narzędzie na PR i przegląd testów pod kątem stringów.
+Równoległość testów (xdist) po zasobach zewnętrznych: porty, nazwane blokady, rejestry. Najpierw 5.1, potem próba na podzbiorze.
+Kryteria ukończenia całości
+Nowe testy 1.1-1.4 zielone, bez xfail.
+Szybki zestaw poniżej ok. 5 minut, pełny poniżej ok. 15.
+CI zielone na Windowsie i Linuksie, 0 ostrzeżeń.
+Pokrycie analysis_jobs.py odczytane i nie spada.
+Benchmark 7.1 z udokumentowanym wynikiem.
+
+OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
 
 
 
