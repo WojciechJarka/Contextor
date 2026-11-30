@@ -215,6 +215,73 @@ def test_full_analysis__cancellation_respects_commit_boundary(
         assert metadata.state_id == expected_metadata.state_id
 
 
+@pytest.mark.parametrize("cancel_before_commit", [True, False])
+def test_layer_analysis__cancellation_respects_commit_boundary(
+    sample_repo, isolated_dirs, monkeypatch, cancel_before_commit
+):
+    from pathlib import Path
+    from contextor.core.api.facade import ContextorFacade, _StagedProgress
+    from contextor.core.reporting_engine import io_manager
+
+    root = sample_repo
+    ContextorFacade.analyze_project(str(root))
+
+    cancelled = False
+    writes = []
+    cancelled_callbacks = []
+
+    original_boundary = _StagedProgress.enter_non_cancellable_phase
+    original_write = io_manager.write_layer_reports
+
+    def observed_boundary(self):
+        nonlocal cancelled
+        if cancel_before_commit:
+            cancelled = True
+        return original_boundary(self)
+
+    def observed_write(*args, **kwargs):
+        nonlocal cancelled
+        result = original_write(*args, **kwargs)
+        writes.append(True)
+        if not cancel_before_commit:
+            cancelled = True
+        return result
+
+    def progress_callback(*args):
+        if cancelled:
+            cancelled_callbacks.append(args)
+            return False
+        return True
+
+    monkeypatch.setattr(
+        _StagedProgress, "enter_non_cancellable_phase", observed_boundary
+    )
+    monkeypatch.setattr(io_manager, "write_layer_reports", observed_write)
+
+    if cancel_before_commit:
+        with pytest.raises(AnalysisCancelled):
+            ContextorFacade.analyze_layer(
+                str(root),
+                str(root / "core"),
+                progress_callback=progress_callback,
+            )
+        assert writes == []
+    else:
+        pattern = ContextorFacade.analyze_layer(
+            str(root),
+            str(root / "core"),
+            progress_callback=progress_callback,
+        )
+        assert writes == [True]
+
+        report_pattern = Path(pattern)
+        reports = list(report_pattern.parent.glob(report_pattern.name))
+        assert reports
+        assert all(report.is_file() for report in reports)
+
+    assert cancelled_callbacks
+
+
 def test_checkpoint_is_a_noop_without_a_callback():
     checkpoint(None, "working")
 

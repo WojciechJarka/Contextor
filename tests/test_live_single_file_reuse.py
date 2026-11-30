@@ -3,7 +3,10 @@
 from types import SimpleNamespace
 from dataclasses import replace
 from copy import copy
+from pathlib import Path
 import threading
+
+import pytest
 
 from contextor.core.live_state.ipc import CanonicalLiveServer, LiveStateClient
 
@@ -59,6 +62,77 @@ def test_single_file_reuses_snapshot_without_global_reanalysis(
     output = ContextorFacade.analyze_single_file(str(target), str(sample_repo))
 
     assert output.endswith("single_core.alpha.json")
+
+
+@pytest.mark.parametrize("cancel_before_commit", [True, False])
+def test_single_file_state_only__cancellation_respects_commit_boundary(
+    sample_repo, isolated_dirs, monkeypatch, cancel_before_commit
+):
+    import json
+    import contextor.core.api.facade as facade_module
+    from contextor.core.errors import AnalysisCancelled
+
+    target = sample_repo / "core" / "alpha.py"
+    ContextorFacade.analyze_project(str(sample_repo))
+
+    cancelled = False
+    writes = []
+    cancelled_callbacks = []
+
+    original_boundary = facade_module._StagedProgress.enter_non_cancellable_phase
+    original_save = facade_module.save_single_file_report
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("State-only analysis attempted engine hydration.")
+
+    def observed_boundary(self):
+        nonlocal cancelled
+        if cancel_before_commit:
+            cancelled = True
+        return original_boundary(self)
+
+    def observed_save(*args, **kwargs):
+        nonlocal cancelled
+        result = original_save(*args, **kwargs)
+        writes.append(True)
+        if not cancel_before_commit:
+            cancelled = True
+        return result
+
+    def progress_callback(*args):
+        if cancelled:
+            cancelled_callbacks.append(args)
+            return False
+        return True
+
+    monkeypatch.setattr(facade_module, "hydrate_repository_engine", forbidden)
+    monkeypatch.setattr(
+        facade_module._StagedProgress,
+        "enter_non_cancellable_phase",
+        observed_boundary,
+    )
+    monkeypatch.setattr(facade_module, "save_single_file_report", observed_save)
+
+    if cancel_before_commit:
+        with pytest.raises(AnalysisCancelled):
+            ContextorFacade.analyze_single_file(
+                str(target),
+                str(sample_repo),
+                progress_callback=progress_callback,
+            )
+        assert writes == []
+    else:
+        output = ContextorFacade.analyze_single_file(
+            str(target),
+            str(sample_repo),
+            progress_callback=progress_callback,
+        )
+        assert len(writes) == 2
+        report = json.loads(Path(output).read_text(encoding="utf-8"))
+        assert report["module_name"] == "core.alpha"
+        assert report["module_id"]
+
+    assert cancelled_callbacks
 
 
 def test_single_file_changed_target_falls_back_to_incremental_engine(
@@ -128,8 +202,9 @@ def test_single_file_reports_accepted_recovery_without_changing_string_return(
     }
 
 
+@pytest.mark.parametrize("cancel_after_publish", [False, True])
 def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
-    sample_repo, isolated_dirs, monkeypatch
+    sample_repo, isolated_dirs, monkeypatch, cancel_after_publish
 ):
     import contextor.core.api.facade as facade_module
     from contextor.core.analysis import full_analysis_coordinator as coordinator
@@ -148,12 +223,21 @@ def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
     original_hydrate = facade_module.hydrate_repository_engine
     original_publish = client.publish
     observed = []
+    cancelled = False
+    cancelled_callbacks = []
+
+    def progress_callback(*args):
+        if cancelled:
+            cancelled_callbacks.append(args)
+            return False
+        return True
 
     def hydrate_with_server(root, **kwargs):
         hydrated = original_hydrate(root, **kwargs)
         return replace(hydrated, client=client)
 
     def publish_while_held(*args, **kwargs):
+        nonlocal cancelled
         observed.append("publish")
         try:
             coordinator.acquire_full_analysis(
@@ -163,9 +247,11 @@ def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
             observed.append("lease_held")
         else:
             pytest.fail("LIVE publication ran outside scoped lease")
-        return original_publish(*args, **kwargs)
+        result = original_publish(*args, **kwargs)
+        if cancel_after_publish:
+            cancelled = True
+        return result
 
-    import pytest
     monkeypatch.setattr(facade_module, "hydrate_repository_engine", hydrate_with_server)
     monkeypatch.setattr(client, "publish", publish_while_held)
     target.write_text(
@@ -175,12 +261,18 @@ def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
     publication = {}
     try:
         output = ContextorFacade.analyze_single_file(
-            str(target), str(sample_repo), publication_result=publication
+            str(target), str(sample_repo), publication_result=publication,
+            progress_callback=progress_callback,
         )
         assert output.endswith("single_core.alpha.json")
         assert observed == ["publish", "lease_held"]
         assert publication["status"] == "success", publication
         assert publication["revision"] == initial_revision + 1
+        if cancel_after_publish:
+            assert cancelled_callbacks
+        else:
+            assert not cancelled_callbacks
+        assert Path(output).is_file()
     finally:
         client.request("shutdown")
         server_thread.join(timeout=5)
