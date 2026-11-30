@@ -612,6 +612,7 @@ def update_file(
                 "truncated": affected_truncated,
                 "items": affected_items,
             }
+        runtime_restart_required = _mcp_runtime_restart_required(target_file)
         result: _UpdateFileResult = {
             "status": res.status,
             "file_path": res.file_path,
@@ -624,9 +625,8 @@ def update_file(
             "affected_modules": affected_view,
             "live_state_persisted": live_state_persisted,
             "semantic_diff": _semantic_diff_view(semantic_diff, max_items, compact),
+            "runtime_restart_required": runtime_restart_required,
         }
-        runtime_restart_required = _mcp_runtime_restart_required(target_file)
-        result["runtime_restart_required"] = runtime_restart_required
         if runtime_restart_required:
             result["runtime_state"] = "stale_until_mcp_server_restart"
             result["runtime_warning"] = (
