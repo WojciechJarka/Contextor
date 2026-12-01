@@ -15,7 +15,6 @@ from contextor.core.api.facade import ContextorFacade
 from contextor.core.errors import AnalysisCancelled
 from contextor.mcp import runtime as mcp_runtime
 from contextor.mcp.query_helpers import bounded_items
-from contextor.mcp_process_registry import registry_dir
 
 
 _analysis_lock = threading.Condition()
@@ -91,12 +90,6 @@ def request_analysis_shutdown(
         for task in tasks
         if task is not current and task.is_alive()
     )
-
-
-def _mcp_cache_root(root: Path) -> Path:
-    from contextor.core.paths import app_cache_dir
-
-    return app_cache_dir()
 
 
 def _analysis_job_dir(root: Path) -> Path:
@@ -374,80 +367,63 @@ async def _run_analysis_worker(
 
     def run() -> dict:
         with _analysis_execution():
-            previous_cache = os.environ.get("CONTEXTOR_CACHE_DIR")
-            previous_registry = os.environ.get("CONTEXTOR_MCP_PROCESS_REGISTRY")
-            os.environ["CONTEXTOR_CACHE_DIR"] = str(_mcp_cache_root(root))
-            if previous_registry is None:
-                os.environ[
-                    "CONTEXTOR_MCP_PROCESS_REGISTRY"
-                ] = str(registry_dir(root))
-            try:
-                if operation == "project":
-                    _, result = run_full_analysis_exclusive(
-                        str(root),
-                        owner="mcp_analysis",
-                        log=effective_log,
-                        progress_callback=_analysis_progress_callback,
-                        additional_excludes=exclude_paths,
-                        is_cancelled=_analysis_shutdown_requested,
-                    )
-                    if result is None:
-                        raise RuntimeError("Analysis returned no canonical state.")
-                    skipped_files = (getattr(result, "summary_data", {}) or {}).get(
-                        "skipped_files", []
-                    )
-                    if not isinstance(skipped_files, list):
-                        skipped_files = []
-                    return {
-                        "skipped_python_files": skipped_files,
-                        "live_publish_status": getattr(
-                            result,
-                            "live_publish_status",
-                            "not_attempted",
-                        ),
-                        "live_publish_revision": getattr(
-                            result,
-                            "live_publish_revision",
-                            None,
-                        ),
-                        "live_publish_warning": getattr(
-                            result,
-                            "live_publish_warning",
-                            None,
-                        ),
-                        "live_publish_idempotency_key": getattr(result, "live_publish_idempotency_key", None),
-                        "live_publish_job_id": getattr(result, "live_publish_job_id", None),
-                        "live_publish_service_instance_id": getattr(result, "live_publish_service_instance_id", None),
-                        "live_publish_process_start_identity": getattr(result, "live_publish_process_start_identity", None),
-                        "live_publish_expected_state_id": getattr(result, "live_publish_expected_state_id", None),
-                        "live_publish_expected_revision": getattr(result, "live_publish_expected_revision", None),
-                    }
-                if operation == "layer":
-                    ContextorFacade.analyze_layer(
-                        str(root), str(target), log=effective_log,
-                        progress_callback=_analysis_progress_callback,
-                        additional_excludes=exclude_paths,
-                        is_cancelled=_analysis_shutdown_requested,
-                    )
-                elif operation == "single_file":
-                    ContextorFacade.analyze_single_file(
-                        str(target), str(root), log=effective_log,
-                        progress_callback=_analysis_progress_callback,
-                        additional_excludes=exclude_paths,
-                        is_cancelled=_analysis_shutdown_requested,
-                    )
-                else:
-                    raise ValueError(f"Unsupported analysis operation: {operation}")
-                return {}
-            finally:
-                if previous_cache is None:
-                    os.environ.pop("CONTEXTOR_CACHE_DIR", None)
-                else:
-                    os.environ["CONTEXTOR_CACHE_DIR"] = previous_cache
-                if previous_registry is None:
-                    os.environ.pop("CONTEXTOR_MCP_PROCESS_REGISTRY", None)
-                else:
-                    os.environ["CONTEXTOR_MCP_PROCESS_REGISTRY"] = previous_registry
+            if operation == "project":
+                _, result = run_full_analysis_exclusive(
+                    str(root),
+                    owner="mcp_analysis",
+                    log=effective_log,
+                    progress_callback=_analysis_progress_callback,
+                    additional_excludes=exclude_paths,
+                    is_cancelled=_analysis_shutdown_requested,
+                )
+                if result is None:
+                    raise RuntimeError("Analysis returned no canonical state.")
+                skipped_files = (getattr(result, "summary_data", {}) or {}).get(
+                    "skipped_files", []
+                )
+                if not isinstance(skipped_files, list):
+                    skipped_files = []
+                return {
+                    "skipped_python_files": skipped_files,
+                    "live_publish_status": getattr(
+                        result,
+                        "live_publish_status",
+                        "not_attempted",
+                    ),
+                    "live_publish_revision": getattr(
+                        result,
+                        "live_publish_revision",
+                        None,
+                    ),
+                    "live_publish_warning": getattr(
+                        result,
+                        "live_publish_warning",
+                        None,
+                    ),
+                    "live_publish_idempotency_key": getattr(result, "live_publish_idempotency_key", None),
+                    "live_publish_job_id": getattr(result, "live_publish_job_id", None),
+                    "live_publish_service_instance_id": getattr(result, "live_publish_service_instance_id", None),
+                    "live_publish_process_start_identity": getattr(result, "live_publish_process_start_identity", None),
+                    "live_publish_expected_state_id": getattr(result, "live_publish_expected_state_id", None),
+                    "live_publish_expected_revision": getattr(result, "live_publish_expected_revision", None),
+                }
+            if operation == "layer":
+                ContextorFacade.analyze_layer(
+                    str(root), str(target), log=effective_log,
+                    progress_callback=_analysis_progress_callback,
+                    additional_excludes=exclude_paths,
+                    is_cancelled=_analysis_shutdown_requested,
+                )
+            elif operation == "single_file":
+                ContextorFacade.analyze_single_file(
+                    str(target), str(root), log=effective_log,
+                    progress_callback=_analysis_progress_callback,
+                    additional_excludes=exclude_paths,
+                    is_cancelled=_analysis_shutdown_requested,
+                )
+            else:
+                raise ValueError(f"Unsupported analysis operation: {operation}")
+            return {}
 
     return await asyncio.to_thread(run)
 

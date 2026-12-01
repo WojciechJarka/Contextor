@@ -299,7 +299,6 @@ def test_analysis_worker__shutdown_prevents_execution(tmp_path, monkeypatch, ope
     monkeypatch.setattr(analysis_jobs, "run_full_analysis_exclusive", unexpected_execution)
     monkeypatch.setattr(analysis_jobs.ContextorFacade, "analyze_layer", unexpected_execution)
     monkeypatch.setattr(analysis_jobs.ContextorFacade, "analyze_single_file", unexpected_execution)
-    monkeypatch.setattr(analysis_jobs, "_mcp_cache_root", unexpected_execution)
 
     with pytest.raises(AnalysisCancelled):
         asyncio.run(

@@ -2,6 +2,8 @@
 Path resolution and the per-file cache.
 """
 
+from pathlib import Path
+
 from contextor.core.analysis.cache_manager import CacheManager
 from contextor.core.paths import (
     legacy_repo_cache_dir,
@@ -348,3 +350,46 @@ def test_save_json_writes_into_the_output_directory(tmp_path, monkeypatch):
 
     assert written.exists()
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["override", "localappdata", "xdg", "home"],
+)
+def test_app_cache_dir_returns_resolved_path(
+    tmp_path, monkeypatch, source
+):
+    from contextor.core.paths import app_cache_dir
+
+    for variable in (
+        "CONTEXTOR_CACHE_DIR",
+        "LOCALAPPDATA",
+        "XDG_CACHE_HOME",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+    monkeypatch.chdir(tmp_path)
+
+    base = Path("relative-cache")
+
+    if source == "override":
+        monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(base))
+        expected = base
+
+    elif source == "localappdata":
+        monkeypatch.setenv("LOCALAPPDATA", str(base))
+        expected = base / "Contextor/cache"
+
+    elif source == "xdg":
+        monkeypatch.setenv("XDG_CACHE_HOME", str(base))
+        expected = base / "contextor"
+
+    else:
+        home = tmp_path / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        expected = home / ".cache" / "contextor"
+
+    actual = app_cache_dir()
+
+    assert actual.is_absolute()
+    assert actual == expected.resolve()

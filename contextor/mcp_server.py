@@ -111,11 +111,13 @@ The MCP server must start silently and wait for JSON-RPC messages.
 """
 import asyncio
 import atexit
+import contextvars
 import hashlib
 import hmac
 import os
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -891,6 +893,9 @@ def _emit_mcp_call_telemetry(
     return response
 
 
+_sync_mcp_executor = ThreadPoolExecutor(max_workers=1)
+
+
 def _instrument_mcp_tool(func: Any, tool_name: str) -> Any:
     import functools
     import time
@@ -955,7 +960,6 @@ def _instrument_mcp_tool(func: Any, tool_name: str) -> Any:
                 raise
         return async_wrapper
     else:
-        @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             op = new_trace_operation("m")
             started = time.monotonic()
@@ -989,7 +993,21 @@ def _instrument_mcp_tool(func: Any, tool_name: str) -> Any:
                 emit_trace("MCP", "CALL_FAIL", op=op, tool=tool_name, elapsed_ms=(time.monotonic() - started) * 1000.0, err=exc)
                 emit_telemetry(root_path=root_path, success=False, error=str(exc), trace_op=op)
                 raise
-        return sync_wrapper
+
+        @functools.wraps(func)
+        async def offloaded_sync_wrapper(
+            *args: Any, **kwargs: Any
+        ) -> Any:
+            loop = asyncio.get_running_loop()
+            context = contextvars.copy_context()
+            call = functools.partial(sync_wrapper, *args, **kwargs)
+            return await loop.run_in_executor(
+                _sync_mcp_executor,
+                context.run,
+                call,
+            )
+
+        return offloaded_sync_wrapper
 
 
 def register_mcp_tool(

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from contextor.mcp import analysis_jobs
 from contextor.core.api.facade import ContextorFacade
 from contextor.core.analysis.state_manager import canonical_artifact_consumption_targets
 from contextor.core.live_state import (
@@ -3176,12 +3175,6 @@ def test_concurrent_writers_publish_complete_monotonic_snapshots(tmp_path):
     assert revisions == list(range(1, 9))
     assert metadata.revision == 8
     assert state["value"] in range(8)
-
-
-def test_mcp_and_desktop_resolve_the_same_repository_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr("contextor.core.paths.app_cache_dir", lambda: tmp_path)
-
-    assert analysis_jobs._mcp_cache_root(tmp_path / "repo") == tmp_path
 
 
 def _snapshot_lock_simultaneous_worker(lock_path, start, results):

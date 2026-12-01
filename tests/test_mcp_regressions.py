@@ -3562,7 +3562,7 @@ def test_shutdown_cleanup_stops_only_children_owned_by_server(tmp_path, monkeypa
     assert foreign.exists()
 
 
-def test_mcp_worker_preserves_pool_policy_and_restores_environment(
+def test_mcp_worker_preserves_pool_policy_and_environment(
     tmp_path, monkeypatch
 ):
     repo = tmp_path / "repo"
@@ -3580,6 +3580,7 @@ def test_mcp_worker_preserves_pool_policy_and_restores_environment(
         *,
         is_cancelled=None,
     ):
+        assert os.environ["CONTEXTOR_CACHE_DIR"] == "original-cache"
         assert progress_callback is (
             analysis_jobs._analysis_progress_callback
         )
@@ -3595,9 +3596,7 @@ def test_mcp_worker_preserves_pool_policy_and_restores_environment(
                 os.environ.get("CONTEXTOR_DISABLE_PROCESS_POOL"),
             )
         )
-        assert os.environ["CONTEXTOR_MCP_PROCESS_REGISTRY"] == str(
-            mcp_process_registry.registry_dir(repo)
-        )
+        assert "CONTEXTOR_MCP_PROCESS_REGISTRY" not in os.environ
 
     monkeypatch.setattr(ContextorFacade, "analyze_single_file", fake_analysis)
     monkeypatch.setenv("CONTEXTOR_CACHE_DIR", "original-cache")
@@ -3621,6 +3620,114 @@ def test_mcp_worker_preserves_pool_policy_and_restores_environment(
         None,
         "1",
     )
+
+
+def test_mcp_worker_preserves_environment_on_analysis_failure(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    target = repo / "module.py"
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+
+    monkeypatch.setenv(
+        "CONTEXTOR_CACHE_DIR",
+        "original-cache",
+    )
+
+    monkeypatch.setenv(
+        "CONTEXTOR_MCP_PROCESS_REGISTRY",
+        str(tmp_path / "process-registry"),
+    )
+
+    expected = dict(os.environ)
+
+    failure = RuntimeError("Analysis failure")
+
+    def fake_analysis(
+        file_path,
+        repo_path,
+        log=None,
+        progress_callback=None,
+        additional_excludes=None,
+        *,
+        is_cancelled=None,
+    ):
+        assert dict(os.environ) == expected
+        raise failure
+
+    monkeypatch.setattr(
+        ContextorFacade,
+        "analyze_single_file",
+        fake_analysis,
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(
+            analysis_jobs._run_analysis_worker(
+                "single_file",
+                repo,
+                target,
+            )
+        )
+
+    assert caught.value is failure
+    assert dict(os.environ) == expected
+
+
+def test_mcp_worker_does_not_create_cache_environment_override(
+    tmp_path, monkeypatch
+):
+    from contextor.core.paths import app_cache_dir
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    target = repo / "module.py"
+    target.write_text("VALUE = 1\n", encoding="utf-8")
+
+    monkeypatch.delenv(
+        "CONTEXTOR_CACHE_DIR",
+        raising=False,
+    )
+
+    monkeypatch.setenv(
+        "LOCALAPPDATA",
+        str(tmp_path / "application-data"),
+    )
+
+    expected_cache = app_cache_dir()
+    observed_cache = []
+
+    def fake_analysis(
+        file_path,
+        repo_path,
+        log=None,
+        progress_callback=None,
+        additional_excludes=None,
+        *,
+        is_cancelled=None,
+    ):
+        assert "CONTEXTOR_CACHE_DIR" not in os.environ
+        observed_cache.append(app_cache_dir())
+
+    monkeypatch.setattr(
+        ContextorFacade,
+        "analyze_single_file",
+        fake_analysis,
+    )
+
+    asyncio.run(
+        analysis_jobs._run_analysis_worker(
+            "single_file",
+            repo,
+            target,
+        )
+    )
+
+    assert observed_cache == [expected_cache]
+    assert "CONTEXTOR_CACHE_DIR" not in os.environ
 
 
 def test_mcp_analysis_worker_forwards_per_run_excludes(tmp_path, monkeypatch):

@@ -157,12 +157,15 @@ def app_cache_dir() -> Path:
     Override with the CONTEXTOR_CACHE_DIR environment variable.
     """
 
-    return _env_dir("CONTEXTOR_CACHE_DIR") or _platform_dir(
-        "LOCALAPPDATA",
-        "Contextor/cache",
-        "XDG_CACHE_HOME",
-        Path(".cache") / "contextor",
-    )
+    return (
+        _env_dir("CONTEXTOR_CACHE_DIR")
+        or _platform_dir(
+            "LOCALAPPDATA",
+            "Contextor/cache",
+            "XDG_CACHE_HOME",
+            Path(".cache") / "contextor",
+        )
+    ).resolve()
 
 
 def repo_key(root_path: str | Path) -> str:
