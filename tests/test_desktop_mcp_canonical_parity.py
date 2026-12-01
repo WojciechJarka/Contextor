@@ -755,7 +755,7 @@ def _run_real_mcp_project_job(root: Path) -> dict:
     worker = None
     final_job = None
     while time.monotonic() < deadline:
-        current = json.loads(mcp_server.get_analysis_status.fn(str(root), job_id))
+        current = json.loads(asyncio.run(mcp_server.get_analysis_status.fn(str(root), job_id)))
         assert current.get("job_id") == job_id
         assert current.get("operation") == "project"
         with analysis_jobs._analysis_job_lock:

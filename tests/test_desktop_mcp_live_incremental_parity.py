@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -353,11 +354,11 @@ def test_real_desktop_watcher_and_public_mcp_incremental_match_fresh_full(
                 import contextor.core.live_state as live_state
                 scoped.setattr(live_state, "connect", lambda target: client if Path(target).resolve() == root else None)
                 public = json.loads(
-                    mcp_server.update_file.fn(
+                    asyncio.run(mcp_server.update_file.fn(
                         repo_path=str(root),
                         file_path=str(init),
                         compact=False,
-                    )
+                    ))
                 )
             assert public["status"] == "UPDATED", public
             assert public["live_state_persisted"] is True

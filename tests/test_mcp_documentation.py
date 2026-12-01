@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 from pathlib import Path
@@ -87,7 +88,7 @@ def test_documentation_default_returns_only_index(monkeypatch):
         return original(path)
 
     monkeypatch.setattr(documentation, "_read_json", tracked)
-    result = json.loads(mcp_server.get_mcp_documentation.fn())
+    result = json.loads(asyncio.run(mcp_server.get_mcp_documentation.fn()))
 
     assert result["version"]
     assert len(result["tools"]) == 29
@@ -107,7 +108,7 @@ def test_get_project_architecture_catalog_version_and_semantics():
     assert documentation.validate_documentation_catalog() == index
 
     response = json.loads(
-        mcp_server.get_mcp_documentation.fn(tool="get_project_architecture")
+        asyncio.run(mcp_server.get_mcp_documentation.fn(tool="get_project_architecture"))
     )
     assert response["version"] == index["version"]
     assert list(response["tools"]) == ["get_project_architecture"]
@@ -185,10 +186,10 @@ def test_single_tool_and_section_filters_load_only_selected_document(monkeypatch
 
     monkeypatch.setattr(documentation, "_read_json", tracked)
     result = json.loads(
-        mcp_server.get_mcp_documentation.fn(
+        asyncio.run(mcp_server.get_mcp_documentation.fn(
             tool="get_file_edit_context",
             sections=["parameters", "freshness", "errors"],
-        )
+        ))
     )
 
     assert list(result["tools"]) == ["get_file_edit_context"]
@@ -205,14 +206,14 @@ def test_single_tool_and_section_filters_load_only_selected_document(monkeypatch
 
 
 def test_explicit_multi_tool_filter_is_deterministic():
-    first = mcp_server.get_mcp_documentation.fn(
+    first = asyncio.run(mcp_server.get_mcp_documentation.fn(
         tools=["get_module_context", "analyze_project"],
         sections=["purpose"],
-    )
-    second = mcp_server.get_mcp_documentation.fn(
+    ))
+    second = asyncio.run(mcp_server.get_mcp_documentation.fn(
         tools=["analyze_project", "get_module_context"],
         sections=["purpose"],
-    )
+    ))
 
     assert first == second
     assert list(json.loads(first)["tools"]) == [

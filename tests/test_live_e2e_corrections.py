@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -439,22 +440,22 @@ def test_affected_mcp_queries_fail_closed_on_parse_stale_state(
     )
 
     calls = [
-        ("module", lambda: mcp_server.get_module_context.fn(str(tmp_path), "provider")),
-        ("file", lambda: mcp_server.get_file_edit_context.fn(
+        ("module", lambda: asyncio.run(mcp_server.get_module_context.fn(str(tmp_path), "provider"))),
+        ("file", lambda: asyncio.run(mcp_server.get_file_edit_context.fn(
             str(tmp_path), "provider.py"
-        )),
-        ("minimal", lambda: mcp_server.get_file_edit_context.fn(
+        ))),
+        ("minimal", lambda: asyncio.run(mcp_server.get_file_edit_context.fn(
             str(tmp_path), target="provider", mode="minimal"
-        )),
-        ("artifacts", lambda: mcp_server.get_artifacts_for_module.fn(
+        ))),
+        ("artifacts", lambda: asyncio.run(mcp_server.get_artifacts_for_module.fn(
             str(tmp_path), "provider"
-        )),
-        ("lookup", lambda: mcp_server.lookup_artifact_by_symbol.fn(
+        ))),
+        ("lookup", lambda: asyncio.run(mcp_server.lookup_artifact_by_symbol.fn(
             str(tmp_path), "helper"
-        )),
-        ("blast", lambda: mcp_server.get_artifact_blast_radius.fn(
+        ))),
+        ("blast", lambda: asyncio.run(mcp_server.get_artifact_blast_radius.fn(
             str(tmp_path), "provider::helper"
-        )),
+        ))),
     ]
 
     for name, call in calls:
@@ -483,9 +484,9 @@ def test_canonical_projections_reject_stale_module_facts(tmp_path, monkeypatch):
 
     for root in ("modules", "artifacts", "dependencies"):
         result = json.loads(
-            mcp_server.query_canonical_projection.fn(
+            asyncio.run(mcp_server.query_canonical_projection.fn(
                 str(tmp_path), {**base, "root": root}
-            )
+            ))
         )
         assert result["status"] == "stale"
         assert result["available"] is False
@@ -518,14 +519,14 @@ def test_minimal_valid_syntax_error_query_repair_query_flow(
     )
 
     valid = json.loads(
-        mcp_server.get_module_context.fn(str(tmp_path), "provider")
+        asyncio.run(mcp_server.get_module_context.fn(str(tmp_path), "provider"))
     )
     assert valid["dependency_data_source"] == "live_canonical_graph"
 
     source.write_text("def helper(\n")
     assert engine.update_file(str(source)).status == "SYNTAX_ERROR"
     stale = json.loads(
-        mcp_server.get_module_context.fn(str(tmp_path), "provider")
+        asyncio.run(mcp_server.get_module_context.fn(str(tmp_path), "provider"))
     )
     assert stale["status"] == "stale"
     assert stale["provenance"] == "last_known_good"
@@ -533,7 +534,7 @@ def test_minimal_valid_syntax_error_query_repair_query_flow(
     source.write_text("def helper(value: int) -> int:\n    return value + 1\n")
     assert engine.update_file(str(source)).status == "RECOVERED"
     recovered = json.loads(
-        mcp_server.get_module_context.fn(str(tmp_path), "provider")
+        asyncio.run(mcp_server.get_module_context.fn(str(tmp_path), "provider"))
     )
     assert recovered["dependency_data_source"] == "live_canonical_graph"
     assert "status" not in recovered
@@ -564,7 +565,7 @@ def test_live_events_retries_same_owner_and_preserves_journal(
     monkeypatch.setattr(live_runtime, "_read_endpoint", lambda _root, **_kwargs: endpoint)
     monkeypatch.setattr(live_runtime.time, "sleep", lambda _delay: None)
 
-    result = json.loads(mcp_server.get_live_events.fn(str(tmp_path)))
+    result = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path))))
 
     assert result["status"] == "ok"
     assert result["revision"] == 42
@@ -580,11 +581,11 @@ def test_live_events_distinguishes_transient_owner_from_absence(
     monkeypatch.setattr(live_runtime, "_read_endpoint", lambda _root, **_kwargs: endpoint)
     monkeypatch.setattr(live_runtime, "_is_pid_alive", lambda _pid: True)
 
-    transient = json.loads(mcp_server.get_live_events.fn(str(tmp_path)))
+    transient = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path))))
     assert transient["status"] == "transient_connection_failure"
 
     monkeypatch.setattr(live_runtime, "_read_endpoint", lambda _root, **_kwargs: None)
-    absent = json.loads(mcp_server.get_live_events.fn(str(tmp_path)))
+    absent = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path))))
     assert absent["status"] == "no_live_service"
 
 
@@ -953,19 +954,19 @@ def test_global_search_and_static_context_do_not_leak_parse_stale_truth(
     )
 
     architecture = json.loads(
-        mcp_server.get_project_architecture.fn(str(tmp_path))
+        asyncio.run(mcp_server.get_project_architecture.fn(str(tmp_path)))
     )
     search = json.loads(
-        mcp_server.search_artifacts.fn(str(tmp_path), "helper")
+        asyncio.run(mcp_server.search_artifacts.fn(str(tmp_path), "helper"))
     )
     implementation = json.loads(
-        mcp_server.get_symbol_implementation.fn(
+        asyncio.run(mcp_server.get_symbol_implementation.fn(
             str(tmp_path),
             "helper",
             ["provider.py"],
             mode="fetch",
             include=["static_context"],
-        )
+        ))
     )
 
     assert architecture["status"] == "partial"
@@ -1109,7 +1110,7 @@ def test_matching_owner_retry_success_preserves_revision_and_journal(
     monkeypatch.setattr(live_runtime, "_read_endpoint", lambda _root, **_kwargs: endpoint)
     monkeypatch.setattr(live_runtime.time, "sleep", lambda _delay: None)
 
-    result = json.loads(mcp_server.get_live_events.fn(str(tmp_path)))
+    result = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path))))
 
     assert result["status"] == "ok"
     assert result["revision"] == 77
@@ -1139,15 +1140,15 @@ def test_get_live_events_adapter_after_revision_validation(tmp_path, monkeypatch
 
     # 1. Non-integer and bool cursors return invalid_after_revision without exception
     for invalid in ["1", 1.5, True, False, [1], {"a": 1}]:
-        res = json.loads(mcp_server.get_live_events.fn(str(tmp_path), after_revision=invalid))
+        res = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path), after_revision=invalid)))
         assert res == {"status": "error", "error": "invalid_after_revision"}
 
     # 2. Valid integer cursors (0, -1, -999) are passed through to client
-    res_zero = json.loads(mcp_server.get_live_events.fn(str(tmp_path), after_revision=0))
+    res_zero = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path), after_revision=0)))
     assert res_zero["status"] == "ok"
 
-    res_neg = json.loads(mcp_server.get_live_events.fn(str(tmp_path), after_revision=-1))
+    res_neg = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path), after_revision=-1)))
     assert res_neg["status"] == "ok"
 
-    res_neg999 = json.loads(mcp_server.get_live_events.fn(str(tmp_path), after_revision=-999))
+    res_neg999 = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(tmp_path), after_revision=-999)))
     assert res_neg999["status"] == "ok"

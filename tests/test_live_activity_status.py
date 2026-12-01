@@ -21,6 +21,7 @@ Covers all concrete correctness and evidence requirements:
 18. Desktop vs MCP full analysis publication equivalence
 """
 
+import asyncio
 import inspect
 import queue
 import threading
@@ -449,7 +450,9 @@ def test_explicit_inactive_repo_never_falls_through_to_other_active_repo(live_se
         return "ok"
 
     wrapped = _instrument_mcp_tool(dummy_tool, "dummy_tool")
-    wrapped(repo_path=str(repo_b))
+    assert asyncio.run(
+        wrapped(repo_path=str(repo_b))
+    ) == "ok"
 
     # Repo A must receive ZERO MCP_CALL events
     events_a = client_a.get_events(after_seq=0, category="MCP_CALL")["events"]
@@ -500,7 +503,7 @@ def test_rootless_tool_emits_once_to_each_active_repository(tmp_path, monkeypatc
             return "docs"
 
         wrapped = _instrument_mcp_tool(doc_tool, "get_mcp_documentation")
-        wrapped()
+        asyncio.run(wrapped())
 
         events_a = client_a.get_events(after_seq=0, category="MCP_CALL")["events"]
         events_b = client_b.get_events(after_seq=0, category="MCP_CALL")["events"]
@@ -856,7 +859,7 @@ def test_central_mcp_wrapper_read_only_success(live_server_instance, monkeypatch
 
     wrapped = _instrument_mcp_tool(mock_search_artifacts, "search_artifacts")
 
-    res = wrapped(repo_path=".", query="test")
+    res = asyncio.run(wrapped(repo_path=".", query="test"))
     assert res == {"results": ["item_1", "item_2"]}
 
     events = client.get_events(after_seq=0, category="MCP_CALL")["events"]
@@ -880,7 +883,7 @@ def test_central_mcp_wrapper_failure_reraises_and_logs(live_server_instance, mon
     wrapped = _instrument_mcp_tool(failing_tool, "get_module_context")
 
     with pytest.raises(ValueError, match="Simulated tool crash"):
-        wrapped(repo_path=".")
+        asyncio.run(wrapped(repo_path="."))
 
     events = client.get_events(after_seq=0, category="MCP_CALL")["events"]
     assert len(events) == 1
@@ -900,7 +903,7 @@ def test_mcp_analyze_project_wrapper_and_canonical_publish_equivalence(live_serv
         return {"status": "job_started"}
 
     wrapped = _instrument_mcp_tool(dummy_analyze, "analyze_project")
-    wrapped(repo_path=".")
+    asyncio.run(wrapped(repo_path="."))
 
     state = SimpleNamespace(modules={"pkg": object()}, revision=2)
     client.publish(state, origin="mcp_analysis")
@@ -937,7 +940,7 @@ def test_all_29_registered_mcp_tools_telemetry_against_fastmcp_registry(monkeypa
             return {"status": "ok"}
 
         wrapped = _instrument_mcp_tool(dummy_fn, tool_name)
-        res = wrapped(repo_path=".")
+        res = asyncio.run(wrapped(repo_path="."))
         assert res == {"status": "ok"}
         assert len(calls_emitted) == 1
         assert calls_emitted[0] == (tool_name, True, None)

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -492,7 +493,7 @@ def test_wrapper_injects_health_for_analytical_not_found(tmp_path, monkeypatch):
     state = SimpleNamespace(collisions_state="fresh", collisions=[], cycles_state="fresh", cycles=[])
     monkeypatch.setitem(mcp_runtime._live_engines, str(repo.resolve()), SimpleNamespace(state=state))
     wrapped = mcp_server._instrument_mcp_tool(lambda repo_path: json.dumps({"status": "not_found", "repo_path": repo_path}), "synthetic_query")
-    result = json.loads(wrapped(str(repo)))
+    result = json.loads(asyncio.run(wrapped(str(repo))))
     assert "diagnostics_summary" in result
 
 
@@ -503,17 +504,17 @@ def test_wrapper_applies_shared_guard_after_diagnostics_injection(tmp_path, monk
     monkeypatch.setitem(mcp_runtime._live_engines, str(repo.resolve()), SimpleNamespace(state=state))
     before = LARGE_OUTPUT_WARNING_BYTES - 40
     wrapped = mcp_server._instrument_mcp_tool(lambda repo_path: json.dumps({"status": "ok", "payload": "x" * before}), "synthetic_query")
-    raw = wrapped(str(repo))
+    raw = asyncio.run(wrapped(str(repo)))
     assert len(raw.encode("utf-8")) <= LARGE_OUTPUT_WARNING_BYTES
     result = json.loads(raw)
     assert "diagnostics_summary" in result
     assert result["status"] == "confirmation_required"
     large = mcp_server._instrument_mcp_tool(lambda repo_path, allow_large_output=False: json.dumps({"status": "ok", "payload": "x" * (LARGE_OUTPUT_WARNING_BYTES + 100)}), "synthetic_query")
-    bounded_raw = large(str(repo))
+    bounded_raw = asyncio.run(large(str(repo)))
     assert len(bounded_raw.encode("utf-8")) <= LARGE_OUTPUT_WARNING_BYTES
     bounded = json.loads(bounded_raw)
     assert "diagnostics_summary" in bounded
-    unbounded_raw = large(str(repo), allow_large_output=True)
+    unbounded_raw = asyncio.run(large(str(repo), allow_large_output=True))
     assert len(unbounded_raw.encode("utf-8")) > LARGE_OUTPUT_WARNING_BYTES
     unbounded = json.loads(unbounded_raw)
     assert "diagnostics_summary" in unbounded
@@ -647,8 +648,8 @@ def test_wrapper_retry_guidance_matches_tool_signature(tmp_path, monkeypatch):
     oversized = json.dumps({"status": "ok", "payload": "x" * (LARGE_OUTPUT_WARNING_BYTES + 100)})
     with_allow = mcp_server._instrument_mcp_tool(lambda repo_path, allow_large_output=False: oversized, "with_allow")
     without_allow = mcp_server._instrument_mcp_tool(lambda repo_path: oversized, "without_allow")
-    assert "allow_large_output" in with_allow(str(repo))
-    assert "allow_large_output" not in without_allow(str(repo))
+    assert "allow_large_output" in asyncio.run(with_allow(str(repo)))
+    assert "allow_large_output" not in asyncio.run(without_allow(str(repo)))
 
 
 def test_cheap_filters_run_before_severity_and_severity_filter_survives(tmp_path, monkeypatch):
@@ -705,9 +706,9 @@ def test_wrapper_diagnostics_exception_cannot_replace_successful_tool_result(
     )
 
     result = json.loads(
-        wrapped(
+        asyncio.run(wrapped(
             str(repo)
-        )
+        ))
     )
 
     assert result["status"] == "ok"

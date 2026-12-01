@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import subprocess
@@ -2065,7 +2066,7 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
     assert endpoint_file(repo).exists()
     assert replay_entered.is_set()
 
-    pending = json.loads(mcp_server.get_live_events.fn(str(repo)))
+    pending = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(repo))))
     assert pending["status"] == "ok"
     assert pending.get("continuity") in {None, "not_requested", "continuous"}
 
@@ -2073,7 +2074,7 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
     deadline = time.monotonic() + 5.0
     completed = None
     while time.monotonic() < deadline:
-        completed = json.loads(mcp_server.get_live_events.fn(str(repo)))
+        completed = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(repo))))
         authority_events = [event for event in completed.get("events", []) if event.get("category") == "AUTHORITY"]
         if authority_events:
             break
@@ -2088,7 +2089,7 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
     assert client is not None
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and "RUNTIME_AUTHORITY_READY" not in _authority_event_types(runtime_logs_dir()):
-        completed = json.loads(mcp_server.get_live_events.fn(str(repo)))
+        completed = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(repo))))
         time.sleep(0.02)
     assert "RUNTIME_AUTHORITY_READY" in _authority_event_types(runtime_logs_dir())
     assert client.request("shutdown").get("status") == "ok"

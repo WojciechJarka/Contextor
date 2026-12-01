@@ -1,5 +1,6 @@
 """End-to-end MCP test for incremental state persistence and live context hydration."""
 
+import asyncio
 import json
 from copy import copy, deepcopy
 import os
@@ -93,7 +94,7 @@ def _build_local_fallback_engine(tmp_path, monkeypatch, source):
 
 def _local_update(repo, provider):
     return json.loads(
-        mcp_server.update_file.fn(repo_path=str(repo), file_path=str(provider))
+        asyncio.run(mcp_server.update_file.fn(repo_path=str(repo), file_path=str(provider)))
     )
 
 
@@ -2031,7 +2032,7 @@ def test_update_persist_restart_hydrate_keeps_live_reverse_context(tmp_path, mon
     consumer = repo / "consumer.py"
     consumer.write_text("from provider import run\nrun()\n", encoding="utf-8")
     update = json.loads(
-        mcp_server.update_file.fn(repo_path=str(repo), file_path=str(consumer))
+        asyncio.run(mcp_server.update_file.fn(repo_path=str(repo), file_path=str(consumer)))
     )
     assert update["status"] == "UPDATED"
     assert update["live_state_persisted"] is True
@@ -2045,9 +2046,9 @@ def test_update_persist_restart_hydrate_keeps_live_reverse_context(tmp_path, mon
         hydrated.state.modules,
     )
     context = json.loads(
-        mcp_server.get_file_edit_context.fn(
+        asyncio.run(mcp_server.get_file_edit_context.fn(
             repo_path=str(repo), file_path="provider.py", compact=False
-        )
+        ))
     )
 
     assert context["consumers"]["items"] == [

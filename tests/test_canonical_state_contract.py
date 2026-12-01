@@ -1,5 +1,6 @@
 """Focused tests for the versioned canonical-state projection contract."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -256,16 +257,16 @@ def test_mcp_describe_and_query_tools_share_the_contract(tmp_path, monkeypatch):
         lambda _root: engine,
     )
 
-    described = json.loads(mcp_server.describe_canonical_state.fn())
+    described = json.loads(asyncio.run(mcp_server.describe_canonical_state.fn()))
     queried = json.loads(
-        mcp_server.query_canonical_projection.fn(
+        asyncio.run(mcp_server.query_canonical_projection.fn(
             str(tmp_path),
             _request(
                 "modules",
                 filters=[{"field": "import_count", "operator": "gt", "value": 0}],
                 select=["module_name", "import_count"],
             ),
-        )
+        ))
     )
 
     assert described["schema_version"] == queried["schema_version"] == "1.0"
@@ -289,9 +290,9 @@ def test_mcp_projection_returns_structured_unavailable_state(tmp_path, monkeypat
     )
 
     result = json.loads(
-        mcp_server.query_canonical_projection.fn(
+        asyncio.run(mcp_server.query_canonical_projection.fn(
             str(tmp_path), _request("modules")
-        )
+        ))
     )
 
     assert result["status"] == "error"

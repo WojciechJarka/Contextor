@@ -1,3 +1,4 @@
+import asyncio
 import json
 import pytest
 from pathlib import Path
@@ -438,7 +439,7 @@ def test_stage2c_add_module_with_hard_import_macro_metrics(tmp_path, monkeypatch
     monkeypatch.setattr(mcp_runtime, "get_or_init_engine", lambda _root: engine)
 
     resp_consumer = json.loads(
-        mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="consumer")
+        asyncio.run(mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="consumer"))
     )
     assert resp_consumer["metrics"]["fan_in"] == 0
     assert resp_consumer["metrics"]["fan_out"] == 1
@@ -607,14 +608,14 @@ def test_stage2c_get_module_context_behavior_preserved(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_runtime, "get_or_init_engine", lambda _root: engine)
 
     resp_provider = json.loads(
-        mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="provider")
+        asyncio.run(mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="provider"))
     )
     assert resp_provider["metrics"]["fan_in"] == 0
     assert resp_provider["metrics"]["fan_out"] == 1
     assert resp_provider["degree_metrics_source"] == "live_canonical_graph"
 
     resp_target = json.loads(
-        mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="target")
+        asyncio.run(mcp_server.get_module_context.fn(repo_path=str(tmp_path), module_name="target"))
     )
     assert resp_target["metrics"]["fan_in"] == 1
     assert resp_target["metrics"]["fan_out"] == 0

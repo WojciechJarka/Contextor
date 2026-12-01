@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import json
 from copy import deepcopy
@@ -158,7 +159,7 @@ def _historical_report():
 
 
 def _read_architecture(tmp_path, **kwargs):
-    return json.loads(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path), **kwargs))
+    return json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path), **kwargs)))
 
 
 def test_get_project_architecture_returns_lossless_global_report_bundle_under_50k(
@@ -169,9 +170,9 @@ def test_get_project_architecture_returns_lossless_global_report_bundle_under_50
     _install_runtime(tmp_path, monkeypatch, reports)
 
     result = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
-        )
+        ))
     )
 
     assert result["status"] == "ok"
@@ -199,7 +200,7 @@ def test_get_project_architecture_normalizes_malformed_public_family(tmp_path, m
     engine.state.cycles_state = "pretend_fresh"
     monkeypatch.setattr(architecture_tool.query_helpers, "build_state_freshness", build_state_freshness)
 
-    result = json.loads(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path)))
+    result = json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path))))
 
     assert result["status"] == "ok"
     freshness = result["live_state"]["state_freshness"]
@@ -219,7 +220,7 @@ def test_project_architecture_overlay_distinguishes_untrusted_from_lkg(tmp_path,
         build_state_freshness,
     )
 
-    result = json.loads(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path)))
+    result = json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path))))
 
     live = result["live_state"]
     assert live["parse_stale_modules"]["pkg.mod"]["state"] == "unavailable"
@@ -236,13 +237,13 @@ def test_project_architecture_overlay_keeps_stale_and_resync_contract(tmp_path, 
     engine = architecture_tool.mcp_runtime.get_or_init_engine(tmp_path)
     engine.state.module_parse_freshness = {"pkg.mod": {"state": "stale"}}
 
-    stale = json.loads(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path)))
+    stale = json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path))))
     assert stale["live_state"]["state_freshness"]["canonical_state"] == "stale"
     assert stale["live_state"]["parse_stale_modules"]["pkg.mod"]["provenance"] == "last_known_good"
 
     engine.state.module_parse_freshness = {"pkg.mod": {"state": "unknown"}}
     engine.state.resync_required = True
-    resync = json.loads(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path)))
+    resync = json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path))))
     assert resync["live_state"]["state_freshness"]["canonical_state"] == "stale"
     assert resync["live_state"]["parse_stale_modules"]["pkg.mod"]["state"] == "unavailable"
 
@@ -259,9 +260,9 @@ def test_get_project_architecture_preflights_over_50k_and_reports_section_sizes(
     _install_runtime(tmp_path, monkeypatch, reports)
 
     result = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
-        )
+        ))
     )
 
     assert result["status"] == "confirmation_required"
@@ -290,10 +291,10 @@ def test_get_project_architecture_fields_narrow_before_large_retrieval(
     _install_runtime(tmp_path, monkeypatch, reports)
 
     result = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
             fields=["summary", "report_diff"],
-        )
+        ))
     )
 
     assert result["status"] == "ok"
@@ -322,11 +323,11 @@ def test_get_project_architecture_allow_large_output_returns_exact_selected_repo
     _install_runtime(tmp_path, monkeypatch, reports)
 
     result = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
             fields=["graph_analytics"],
             allow_large_output=True,
-        )
+        ))
     )
 
     assert result["status"] == "ok"
@@ -344,10 +345,10 @@ def test_get_project_architecture_missing_reports_are_explicit_and_unknown_field
     _install_runtime(tmp_path, monkeypatch, reports)
 
     result = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
             fields=["summary", "structure"],
-        )
+        ))
     )
 
     assert result["status"] == "partial"
@@ -356,10 +357,10 @@ def test_get_project_architecture_missing_reports_are_explicit_and_unknown_field
     assert result["reports"]["structure"]["state"] == "unavailable"
 
     invalid = json.loads(
-        mcp_server.get_project_architecture.fn(
+        asyncio.run(mcp_server.get_project_architecture.fn(
             repo_path=str(tmp_path),
             fields=["does_not_exist"],
-        )
+        ))
     )
     assert invalid["status"] == "error"
     assert invalid["error"] == "unsupported_fields"
