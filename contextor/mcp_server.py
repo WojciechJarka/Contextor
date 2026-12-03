@@ -117,7 +117,6 @@ import hashlib
 import hmac
 import os
 import sys
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -169,9 +168,6 @@ def _ensure_virtual_environment() -> None:
 
 
 _ensure_virtual_environment()
-
-# Suppress all warnings (like AuthlibDeprecationWarning) to prevent JSON-RPC stream corruption
-warnings.filterwarnings("ignore")
 
 from typing import Any, Callable
 

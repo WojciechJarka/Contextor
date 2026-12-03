@@ -29,3 +29,41 @@ def test_registered_string_tool_emits_content_without_structured_content():
         assert payload["status"] == "synthetic_ok"
     finally:
         mcp.remove_tool(name)
+
+
+def test_mcp_imports_preserve_warning_policy():
+    import subprocess
+    import sys
+
+    for module_name in (
+        "contextor.mcp_server",
+        "contextor.mcp_worker",
+    ):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import importlib, warnings, sys\n"
+                    "warnings.simplefilter('always')\n"
+                    "importlib.import_module(sys.argv[1])\n"
+                    "warnings.warn("
+                    "'contextor-warning-policy-probe', "
+                    "UserWarning)\n"
+                ),
+                module_name,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert (
+            "contextor-warning-policy-probe"
+            in result.stderr
+        ), module_name
+
+        assert (
+            "contextor-warning-policy-probe"
+            not in result.stdout
+        ), module_name

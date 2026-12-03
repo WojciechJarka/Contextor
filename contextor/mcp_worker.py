@@ -6,10 +6,7 @@ import argparse
 import multiprocessing
 import sys
 import traceback
-import warnings
 from pathlib import Path
-
-warnings.filterwarnings("ignore")
 
 
 def _log(message: str) -> None:
