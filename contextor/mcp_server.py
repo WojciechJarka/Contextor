@@ -112,12 +112,14 @@ The MCP server must start silently and wait for JSON-RPC messages.
 import asyncio
 import atexit
 import contextvars
+import functools
 import hashlib
 import hmac
 import os
 import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -893,11 +895,84 @@ def _emit_mcp_call_telemetry(
     return response
 
 
-_sync_mcp_executor = ThreadPoolExecutor(max_workers=1)
+def _create_mcp_executor() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(max_workers=1)
+
+
+_sync_mcp_executor = _create_mcp_executor()
+_async_mcp_instrumentation_executor = _create_mcp_executor()
+
+
+@contextmanager
+def _mcp_server_executor_scope():
+    global _sync_mcp_executor
+    global _async_mcp_instrumentation_executor
+
+    previous_sync = _sync_mcp_executor
+    previous_instrumentation = (
+        _async_mcp_instrumentation_executor
+    )
+
+    sync_executor = _create_mcp_executor()
+    try:
+        instrumentation_executor = _create_mcp_executor()
+    except BaseException:
+        sync_executor.shutdown(
+            wait=True,
+            cancel_futures=True,
+        )
+        raise
+
+    _sync_mcp_executor = sync_executor
+    _async_mcp_instrumentation_executor = (
+        instrumentation_executor
+    )
+
+    try:
+        yield
+    finally:
+        try:
+            try:
+                sync_executor.shutdown(
+                    wait=False,
+                    cancel_futures=True,
+                )
+            finally:
+                instrumentation_executor.shutdown(
+                    wait=False,
+                    cancel_futures=True,
+                )
+        finally:
+            try:
+                try:
+                    sync_executor.shutdown(wait=True)
+                finally:
+                    instrumentation_executor.shutdown(
+                        wait=True
+                    )
+            finally:
+                _sync_mcp_executor = previous_sync
+                _async_mcp_instrumentation_executor = (
+                    previous_instrumentation
+                )
+
+
+async def _run_async_mcp_instrumentation(
+    func: Any,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    loop = asyncio.get_running_loop()
+    context = contextvars.copy_context()
+    call = functools.partial(func, *args, **kwargs)
+    return await loop.run_in_executor(
+        _async_mcp_instrumentation_executor,
+        context.run,
+        call,
+    )
 
 
 def _instrument_mcp_tool(func: Any, tool_name: str) -> Any:
-    import functools
     import time
     from inspect import iscoroutinefunction
     from contextor.mcp.diagnostics import inject_diagnostics_summary
@@ -924,40 +999,157 @@ def _instrument_mcp_tool(func: Any, tool_name: str) -> Any:
     supports_allow_large_output = "allow_large_output" in signature.parameters
 
     if iscoroutinefunction(func):
-        @functools.wraps(func)
-        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+        def begin_async_call(
+            args: tuple[Any, ...],
+            kwargs: dict[str, Any],
+        ) -> tuple[Any, float, Any, bool, Any]:
             op = new_trace_operation("m")
             started = time.monotonic()
-            root_path = _tool_repository_argument(func, args, kwargs)
-            emit_trace("MCP", "CALL_START", op=op, tool=tool_name, repo=root_path)
+            root_path = _tool_repository_argument(
+                func, args, kwargs
+            )
+            emit_trace(
+                "MCP", "CALL_START",
+                op=op, tool=tool_name, repo=root_path,
+            )
             try:
                 bound = signature.bind_partial(*args, **kwargs)
-                allow_large_output = bool(bound.arguments.get("allow_large_output", False))
+                allow_large_output = bool(
+                    bound.arguments.get(
+                        "allow_large_output", False
+                    )
+                )
                 fields = bound.arguments.get("fields")
             except (TypeError, ValueError):
                 allow_large_output = False
                 fields = None
+
+            return (
+                op,
+                started,
+                root_path,
+                allow_large_output,
+                fields,
+            )
+
+        def finish_async_call(
+            result: Any,
+            op: Any,
+            started: float,
+            root_path: Any,
+            allow_large_output: bool,
+            fields: Any,
+        ) -> Any:
+            emit_trace(
+                "MCP", "IMPLEMENTATION_END",
+                op=op, tool=tool_name,
+                elapsed_ms=(
+                    time.monotonic() - started
+                ) * 1000.0,
+            )
+            diagnostics_started = time.monotonic()
+            result = inject_diagnostics_summary(
+                result,
+                root_path,
+                tool_name,
+                allow_large_output=allow_large_output,
+                supports_allow_large_output=(
+                    supports_allow_large_output
+                ),
+                fields=fields,
+            )
+            emit_trace(
+                "MCP", "DIAGNOSTICS_END",
+                op=op, tool=tool_name,
+                elapsed_ms=(
+                    time.monotonic() - diagnostics_started
+                ) * 1000.0,
+            )
+            telemetry = emit_telemetry(
+                root_path=root_path,
+                success=True,
+                error=None,
+                trace_op=op,
+            )
+            emit_trace(
+                "MCP", "TELEMETRY_END",
+                op=op, tool=tool_name,
+                rev=(telemetry or {}).get("revision")
+                    if isinstance(telemetry, dict) else None,
+                seq=(telemetry or {}).get("seq")
+                    if isinstance(telemetry, dict) else None,
+                elapsed_ms=(
+                    time.monotonic() - started
+                ) * 1000.0,
+            )
+            emit_trace(
+                "MCP", "CALL_END",
+                op=op, tool=tool_name,
+                elapsed_ms=(
+                    time.monotonic() - started
+                ) * 1000.0,
+                status="ok",
+                bytes=len(result.encode("utf-8"))
+                    if isinstance(result, str) else None,
+            )
+            return result
+
+        def fail_async_call(
+            exc: Exception,
+            op: Any,
+            started: float,
+            root_path: Any,
+        ) -> None:
+            emit_trace(
+                "MCP", "CALL_FAIL",
+                op=op, tool=tool_name,
+                elapsed_ms=(
+                    time.monotonic() - started
+                ) * 1000.0,
+                err=exc,
+            )
+            emit_telemetry(
+                root_path=root_path,
+                success=False,
+                error=str(exc),
+                trace_op=op,
+            )
+
+        @functools.wraps(func)
+        async def async_wrapper(
+            *args: Any, **kwargs: Any
+        ) -> Any:
+            (
+                op,
+                started,
+                root_path,
+                allow_large_output,
+                fields,
+            ) = await _run_async_mcp_instrumentation(
+                begin_async_call, args, kwargs
+            )
+
             try:
                 result = await func(*args, **kwargs)
-                emit_trace("MCP", "IMPLEMENTATION_END", op=op, tool=tool_name, elapsed_ms=(time.monotonic() - started) * 1000.0)
-                diagnostics_started = time.monotonic()
-                result = inject_diagnostics_summary(
+                return await _run_async_mcp_instrumentation(
+                    finish_async_call,
                     result,
+                    op,
+                    started,
                     root_path,
-                    tool_name,
-                    allow_large_output=allow_large_output,
-                    supports_allow_large_output=supports_allow_large_output,
-                    fields=fields,
+                    allow_large_output,
+                    fields,
                 )
-                emit_trace("MCP", "DIAGNOSTICS_END", op=op, tool=tool_name, elapsed_ms=(time.monotonic() - diagnostics_started) * 1000.0)
-                telemetry = emit_telemetry(root_path=root_path, success=True, error=None, trace_op=op)
-                emit_trace("MCP", "TELEMETRY_END", op=op, tool=tool_name, rev=(telemetry or {}).get("revision") if isinstance(telemetry, dict) else None, seq=(telemetry or {}).get("seq") if isinstance(telemetry, dict) else None, elapsed_ms=(time.monotonic() - started) * 1000.0)
-                emit_trace("MCP", "CALL_END", op=op, tool=tool_name, elapsed_ms=(time.monotonic() - started) * 1000.0, status="ok", bytes=len(result.encode("utf-8")) if isinstance(result, str) else None)
-                return result
             except Exception as exc:
-                emit_trace("MCP", "CALL_FAIL", op=op, tool=tool_name, elapsed_ms=(time.monotonic() - started) * 1000.0, err=exc)
-                emit_telemetry(root_path=root_path, success=False, error=str(exc), trace_op=op)
+                await _run_async_mcp_instrumentation(
+                    fail_async_call,
+                    exc,
+                    op,
+                    started,
+                    root_path,
+                )
                 raise
+
         return async_wrapper
     else:
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -1421,9 +1613,10 @@ def main():
                 await mcp.run_stdio_async()
 
         try:
-            asyncio.run(
-                _run()
-            )
+            with _mcp_server_executor_scope():
+                asyncio.run(
+                    _run()
+                )
         finally:
             _shutdown_cleanup()
 

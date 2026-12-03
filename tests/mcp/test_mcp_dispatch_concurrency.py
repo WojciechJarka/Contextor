@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -340,3 +341,647 @@ async def test_sync_dispatch_preserves_contextvars(
 
     assert await wrapped() == {"context": None}
     assert request_context.get() is None
+
+
+@pytest.mark.anyio
+async def test_async_tool_instrumentation_runs_off_event_loop(
+    isolated_instrumentation,
+    anyio_backend,
+    monkeypatch,
+):
+    loop_thread = threading.get_ident()
+    observed = {}
+    trace_events = []
+    context_values = []
+
+    request_context = contextvars.ContextVar(
+        "async_instrumentation_context",
+        default=None,
+    )
+
+    def record_trace(*args, **kwargs):
+        observed.setdefault("trace", []).append(
+            threading.get_ident()
+        )
+        trace_events.append(args[1])
+        context_values.append(request_context.get())
+
+    def inject(result, *args, **kwargs):
+        observed["diagnostics"] = threading.get_ident()
+        context_values.append(request_context.get())
+        return result
+
+    def emit(*args, **kwargs):
+        observed["telemetry"] = threading.get_ident()
+        context_values.append(request_context.get())
+
+    monkeypatch.setattr(
+        runtime_trace, "trace_event", record_trace
+    )
+    monkeypatch.setattr(
+        diagnostics, "inject_diagnostics_summary", inject
+    )
+    monkeypatch.setattr(
+        mcp_server, "_emit_mcp_call_telemetry", emit
+    )
+
+    async def probe() -> dict:
+        observed["implementation"] = threading.get_ident()
+        assert request_context.get() == "request"
+        return {"ok": True}
+
+    server = _instrumented_server(
+        "async instrumentation probe",
+        "instrumentation_probe",
+        probe,
+    )
+
+    token = request_context.set("request")
+    try:
+        async with Client(FastMCPTransport(server)) as client:
+            result = await asyncio.wait_for(
+                client.call_tool(
+                    "instrumentation_probe", {}
+                ),
+                timeout=_CONCURRENCY_WATCHDOG_SECONDS,
+            )
+    finally:
+        request_context.reset(token)
+
+    assert result.structured_content == {"ok": True}
+    assert observed["implementation"] == loop_thread
+    assert observed["diagnostics"] != loop_thread
+    assert observed["telemetry"] != loop_thread
+
+    assert set(observed["trace"]) == {
+        observed["diagnostics"],
+        observed["telemetry"],
+    }
+
+    assert trace_events == [
+        "CALL_START",
+        "IMPLEMENTATION_END",
+        "DIAGNOSTICS_END",
+        "TELEMETRY_END",
+        "CALL_END",
+    ]
+
+    assert context_values
+    assert all(
+        value == "request"
+        for value in context_values
+    )
+
+
+@pytest.mark.anyio
+async def test_async_instrumentation_uses_independent_worker(
+    isolated_instrumentation,
+    anyio_backend,
+    monkeypatch,
+):
+    sync_threads = []
+    instrumentation_threads = []
+
+    def sync_probe() -> dict:
+        sync_threads.append(threading.get_ident())
+        return {"sync": True}
+
+    async def async_probe() -> dict:
+        return {"async": True}
+
+    def inject(result, *args, **kwargs):
+        instrumentation_threads.append(
+            threading.get_ident()
+        )
+        return result
+
+    monkeypatch.setattr(
+        diagnostics,
+        "inject_diagnostics_summary",
+        inject,
+    )
+
+    sync_wrapper = mcp_server._instrument_mcp_tool(
+        sync_probe, "sync_probe"
+    )
+    async_wrapper = mcp_server._instrument_mcp_tool(
+        async_probe, "async_probe"
+    )
+
+    assert await sync_wrapper() == {"sync": True}
+    assert await async_wrapper() == {"async": True}
+
+    assert len(sync_threads) == 1
+    assert len(instrumentation_threads) == 2
+
+    assert instrumentation_threads[0] == sync_threads[0]
+    assert instrumentation_threads[1] != sync_threads[0]
+    assert instrumentation_threads[1] != threading.get_ident()
+
+
+@pytest.mark.anyio
+async def test_async_tool_failure_instrumentation_offload(
+    isolated_instrumentation,
+    anyio_backend,
+    monkeypatch,
+):
+    loop_thread = threading.get_ident()
+    traces = []
+    telemetry_calls = []
+    message = "async instrumentation failure"
+
+    def record_trace(*args, **kwargs):
+        traces.append((
+            args[1],
+            threading.get_ident(),
+        ))
+
+    def emit(
+        tool_name,
+        root_path,
+        success,
+        error=None,
+        trace_op=None,
+    ):
+        telemetry_calls.append((
+            tool_name,
+            success,
+            error,
+            threading.get_ident(),
+        ))
+
+    monkeypatch.setattr(
+        runtime_trace, "trace_event", record_trace
+    )
+    monkeypatch.setattr(
+        mcp_server, "_emit_mcp_call_telemetry", emit
+    )
+
+    async def failing_probe() -> dict:
+        assert threading.get_ident() == loop_thread
+        raise ValueError(message)
+
+    server = _instrumented_server(
+        "async failure probe",
+        "async_failure_probe",
+        failing_probe,
+    )
+
+    async with Client(FastMCPTransport(server)) as client:
+        result = await asyncio.wait_for(
+            client.call_tool_mcp(
+                "async_failure_probe", {}
+            ),
+            timeout=_CONCURRENCY_WATCHDOG_SECONDS,
+        )
+
+    assert result.isError is True
+    assert any(
+        message in item.text
+        for item in result.content
+        if hasattr(item, "text")
+    )
+
+    assert [event for event, _ in traces] == [
+        "CALL_START",
+        "CALL_FAIL",
+    ]
+
+    assert len(telemetry_calls) == 1
+
+    tool_name, success, error, worker = telemetry_calls[0]
+
+    assert tool_name == "async_failure_probe"
+    assert success is False
+    assert error == message
+    assert worker != loop_thread
+    assert all(
+        thread_id == worker
+        for _, thread_id in traces
+    )
+
+
+def test_server_executor_scope_restores_previous_bindings():
+    previous_sync = mcp_server._sync_mcp_executor
+    previous_instrumentation = (
+        mcp_server._async_mcp_instrumentation_executor
+    )
+
+    with mcp_server._mcp_server_executor_scope():
+        sync_executor = mcp_server._sync_mcp_executor
+        instrumentation_executor = (
+            mcp_server._async_mcp_instrumentation_executor
+        )
+
+        assert sync_executor is not previous_sync
+        assert instrumentation_executor is not (
+            previous_instrumentation
+        )
+        assert sync_executor is not instrumentation_executor
+
+        for executor in (
+            sync_executor,
+            instrumentation_executor,
+        ):
+            assert executor.submit(
+                lambda: "active"
+            ).result(
+                timeout=_CONCURRENCY_WATCHDOG_SECONDS
+            ) == "active"
+
+    assert mcp_server._sync_mcp_executor is previous_sync
+    assert (
+        mcp_server._async_mcp_instrumentation_executor
+        is previous_instrumentation
+    )
+
+    for executor in (
+        sync_executor,
+        instrumentation_executor,
+    ):
+        with pytest.raises(RuntimeError):
+            executor.submit(lambda: None)
+
+    for executor in (
+        previous_sync,
+        previous_instrumentation,
+    ):
+        assert executor.submit(
+            lambda: "available"
+        ).result(
+            timeout=_CONCURRENCY_WATCHDOG_SECONDS
+        ) == "available"
+
+
+def test_server_executor_scope_restores_bindings_on_error():
+    previous_sync = mcp_server._sync_mcp_executor
+    previous_instrumentation = (
+        mcp_server._async_mcp_instrumentation_executor
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="server run sentinel",
+    ):
+        with mcp_server._mcp_server_executor_scope():
+            sync_executor = mcp_server._sync_mcp_executor
+            instrumentation_executor = (
+                mcp_server._async_mcp_instrumentation_executor
+            )
+            raise ValueError("server run sentinel")
+
+    assert mcp_server._sync_mcp_executor is previous_sync
+    assert (
+        mcp_server._async_mcp_instrumentation_executor
+        is previous_instrumentation
+    )
+
+    for executor in (
+        sync_executor,
+        instrumentation_executor,
+    ):
+        with pytest.raises(RuntimeError):
+            executor.submit(lambda: None)
+
+
+def test_server_executor_scope_supports_sequential_runs():
+    previous_sync = mcp_server._sync_mcp_executor
+    previous_instrumentation = (
+        mcp_server._async_mcp_instrumentation_executor
+    )
+
+    with mcp_server._mcp_server_executor_scope():
+        first_sync = mcp_server._sync_mcp_executor
+        first_instrumentation = (
+            mcp_server._async_mcp_instrumentation_executor
+        )
+
+    with mcp_server._mcp_server_executor_scope():
+        second_sync = mcp_server._sync_mcp_executor
+        second_instrumentation = (
+            mcp_server._async_mcp_instrumentation_executor
+        )
+
+        assert second_sync is not first_sync
+        assert second_instrumentation is not (
+            first_instrumentation
+        )
+
+        for executor in (
+            second_sync,
+            second_instrumentation,
+        ):
+            assert executor.submit(
+                lambda: "active"
+            ).result(
+                timeout=_CONCURRENCY_WATCHDOG_SECONDS
+            ) == "active"
+
+    assert mcp_server._sync_mcp_executor is previous_sync
+    assert (
+        mcp_server._async_mcp_instrumentation_executor
+        is previous_instrumentation
+    )
+
+
+def test_server_executor_scope_closes_admission_before_drain(
+    monkeypatch,
+):
+    calls = []
+
+    class RecordingExecutor:
+        def shutdown(
+            self,
+            wait=True,
+            *,
+            cancel_futures=False,
+        ):
+            calls.append((
+                self,
+                wait,
+                cancel_futures,
+            ))
+
+    sync_executor = RecordingExecutor()
+    instrumentation_executor = RecordingExecutor()
+
+    executors = iter((
+        sync_executor,
+        instrumentation_executor,
+    ))
+
+    monkeypatch.setattr(
+        mcp_server,
+        "_create_mcp_executor",
+        lambda: next(executors),
+    )
+
+    with mcp_server._mcp_server_executor_scope():
+        assert mcp_server._sync_mcp_executor is sync_executor
+        assert (
+            mcp_server._async_mcp_instrumentation_executor
+            is instrumentation_executor
+        )
+
+    assert calls == [
+        (sync_executor, False, True),
+        (instrumentation_executor, False, True),
+        (sync_executor, True, False),
+        (instrumentation_executor, True, False),
+    ]
+
+
+def test_server_executor_scope_attempts_both_drains_on_error(
+    monkeypatch,
+):
+    previous_sync = mcp_server._sync_mcp_executor
+    previous_instrumentation = (
+        mcp_server._async_mcp_instrumentation_executor
+    )
+
+    calls = []
+
+    class RecordingExecutor:
+        def shutdown(
+            self,
+            wait=True,
+            *,
+            cancel_futures=False,
+        ):
+            calls.append((
+                self,
+                wait,
+                cancel_futures,
+            ))
+            if self is sync_executor and wait:
+                raise RuntimeError("drain sentinel")
+
+    sync_executor = RecordingExecutor()
+    instrumentation_executor = RecordingExecutor()
+
+    executors = iter((
+        sync_executor,
+        instrumentation_executor,
+    ))
+
+    monkeypatch.setattr(
+        mcp_server,
+        "_create_mcp_executor",
+        lambda: next(executors),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="drain sentinel",
+    ):
+        with mcp_server._mcp_server_executor_scope():
+            pass
+
+    assert calls == [
+        (sync_executor, False, True),
+        (instrumentation_executor, False, True),
+        (sync_executor, True, False),
+        (instrumentation_executor, True, False),
+    ]
+
+    assert mcp_server._sync_mcp_executor is previous_sync
+    assert (
+        mcp_server._async_mcp_instrumentation_executor
+        is previous_instrumentation
+    )
+
+
+def test_server_executor_scope_drains_running_work_and_cancels_pending(
+    monkeypatch,
+):
+    previous_sync = mcp_server._sync_mcp_executor
+    previous_instrumentation = (
+        mcp_server._async_mcp_instrumentation_executor
+    )
+
+    release_workers = threading.Event()
+    scope_entered = threading.Event()
+    exit_requested = threading.Event()
+    scope_exited = threading.Event()
+
+    executors = []
+    running_started = []
+    running_finished = []
+    admission_closed = []
+    running_futures = []
+    pending_futures = []
+    pending_executed = []
+    scope_errors = []
+
+    class ObservableExecutor(ThreadPoolExecutor):
+        def __init__(self):
+            super().__init__(max_workers=1)
+            self.admission_closed = threading.Event()
+
+        def shutdown(
+            self,
+            wait=True,
+            *,
+            cancel_futures=False,
+        ):
+            super().shutdown(
+                wait=wait,
+                cancel_futures=cancel_futures,
+            )
+            if not wait:
+                self.admission_closed.set()
+
+    def create_executor():
+        executor = ObservableExecutor()
+        executors.append(executor)
+        running_started.append(threading.Event())
+        running_finished.append(threading.Event())
+        admission_closed.append(
+            executor.admission_closed
+        )
+        return executor
+
+    monkeypatch.setattr(
+        mcp_server,
+        "_create_mcp_executor",
+        create_executor,
+    )
+
+    def running_probe(index):
+        running_started[index].set()
+
+        if not release_workers.wait(
+            _CONCURRENCY_WATCHDOG_SECONDS
+        ):
+            raise TimeoutError(
+                "Running worker was not released"
+            )
+
+        running_finished[index].set()
+        return index
+
+    def pending_probe(index):
+        pending_executed.append(index)
+        return index
+
+    def run_scope():
+        try:
+            with mcp_server._mcp_server_executor_scope():
+                for index, executor in enumerate(executors):
+                    running_futures.append(
+                        executor.submit(
+                            running_probe, index
+                        )
+                    )
+
+                for started in running_started:
+                    assert started.wait(
+                        _CONCURRENCY_WATCHDOG_SECONDS
+                    )
+
+                for index, executor in enumerate(executors):
+                    pending_futures.append(
+                        executor.submit(
+                            pending_probe, index
+                        )
+                    )
+
+                scope_entered.set()
+
+                assert exit_requested.wait(
+                    _CONCURRENCY_WATCHDOG_SECONDS
+                )
+
+        except BaseException as exc:
+            scope_errors.append(exc)
+        finally:
+            scope_exited.set()
+
+    scope_thread = threading.Thread(
+        target=run_scope,
+        daemon=True,
+    )
+    scope_thread.start()
+
+    try:
+        assert scope_entered.wait(
+            _CONCURRENCY_WATCHDOG_SECONDS
+        )
+
+        assert len(executors) == 2
+
+        assert all(
+            future.running()
+            for future in running_futures
+        )
+
+        assert all(
+            not future.done()
+            for future in pending_futures
+        )
+
+        exit_requested.set()
+
+        for closed in admission_closed:
+            assert closed.wait(
+                _CONCURRENCY_WATCHDOG_SECONDS
+            )
+
+        for executor in executors:
+            with pytest.raises(RuntimeError):
+                executor.submit(lambda: None)
+
+        assert all(
+            future.cancelled()
+            for future in pending_futures
+        )
+
+        assert all(
+            not finished.is_set()
+            for finished in running_finished
+        )
+
+        assert not scope_exited.is_set()
+
+        assert mcp_server._sync_mcp_executor is executors[0]
+        assert (
+            mcp_server._async_mcp_instrumentation_executor
+            is executors[1]
+        )
+
+    finally:
+        exit_requested.set()
+        release_workers.set()
+
+        scope_thread.join(
+            timeout=_CONCURRENCY_WATCHDOG_SECONDS
+        )
+
+    assert not scope_thread.is_alive()
+    assert scope_exited.is_set()
+    assert not scope_errors
+
+    assert all(
+        finished.is_set()
+        for finished in running_finished
+    )
+
+    assert [
+        future.result(
+            timeout=_CONCURRENCY_WATCHDOG_SECONDS
+        )
+        for future in running_futures
+    ] == list(range(len(executors)))
+
+    assert all(
+        future.cancelled()
+        for future in pending_futures
+    )
+
+    assert pending_executed == []
+
+    assert mcp_server._sync_mcp_executor is previous_sync
+    assert (
+        mcp_server._async_mcp_instrumentation_executor
+        is previous_instrumentation
+    )

@@ -798,12 +798,20 @@ def test_desktop_watcher_and_mcp_update_file_single_event_semantics(tmp_path):
     )
 
     try:
-        time.sleep(0.05)
         py_file.write_text("x = 22\n", encoding="utf-8")
         watcher._enqueue_path(str(py_file))
 
         changed = watcher.poll_once()
-        assert str(py_file) in changed
+        deadline = time.monotonic() + 30.0
+
+        while str(py_file) not in changed:
+            assert time.monotonic() < deadline, (
+                "Watcher mutation did not complete: "
+                f"{py_file}; completed paths: {changed!r}"
+            )
+            changed.extend(watcher.poll_once())
+
+        assert changed == [str(py_file)]
 
         feed.poll_once()
 
