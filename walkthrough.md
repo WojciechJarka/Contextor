@@ -1,84 +1,44 @@
-# A-FINAL-F2-I1 — remove autonomous test hold expiration
+# A14-FINAL — warning verification
 
-## IMPLEMENTATION
+## STATUS
 
-W `tests/test_mcp_incremental_hydration.py`, wyłącznie w wrapperze `wait_in_persist` pierwszego procesu, zastąpiono `if not release.wait(10): raise TimeoutError(...)` wywołaniem `release.wait()`. Następujące `return real_persist(root, candidate)` pozostało bez zmian. Nie zmieniono reszty workera ani funkcji testowej.
+`WARNING_VERIFICATION = UNKNOWN`  
+`A14 = NOT CLOSED / FINAL PASS NOT ESTABLISHED`
 
-## TEST_HOLD_OWNERSHIP
+The requested A-FINAL-V4 full-pytest result is not present in the available local text artifacts. The available record does not support quoting the exact two warning messages or confirming the warning set for that full run.
 
-`entered.set()` poprzedza bezterminowe oczekiwanie na zdarzenie `release`. Wrapper nie kończy hold samodzielnie po 10 sekundach. Właścicielem zwolnienia jest rodzic przez `release.set()` w istniejącym `finally`.
+## DIRECT_EVIDENCE
 
-## PARENT_CLEANUP_PRESERVED
+Before this report replaced `walkthrough.md`, that file was headed `A-FINAL-F2-I1` and recorded only two narrower runs:
 
-Diff nie obejmuje funkcji testowej. Zachowano `release.set()` w `finally`, `join(15)`, warunkowe `terminate()` oraz końcowe `join(5)`.
+- Lines 17 and 21 recorded the isolated test (`1 passed, 2 warnings`) and the `tests/test_mcp_incremental_hydration.py` module (`61 passed, 2 warnings`). Neither was identified as A-FINAL-V4 or as the full pytest run.
+- Line 41 summarized two `AuthlibDeprecationWarning` sources as `fastmcp/server/auth/providers/jwt.py:10` (`authlib.jose`) and `authlib/integrations/httpx_client/assertion_client.py:5` (`httpx`), and said no other warnings were reported in those two narrower runs. It did not include either warning's exact message text.
+- A literal search of local `*.md`, `*.txt`, `*.log`, and `*.out` artifacts found no `A-FINAL-V4` result. The only matching warning summary was the prior `walkthrough.md` entry above.
 
-## ISOLATED_TEST_RESULT
+## EVIDENCE_CLASSIFICATION
 
-`.venv/Scripts/python.exe -m pytest tests/test_mcp_incremental_hydration.py::test_two_mcp_processes_cannot_enter_local_candidate_concurrently -vv`: exit 0; `1 passed, 2 warnings in 30.39s`.
+- `DIRECT_EVIDENCE`: the prior walkthrough records the two narrower test results and a warning-source summary, as stated above.
+- `CODE_PATH_PROVED`: not applicable; this task verifies a saved test result and no source code was inspected or changed.
+- `CONTRACT_PROVED`: not established for A-FINAL-V4; the required full-run output is unavailable.
+- `INFERENCE`: the available warning summary concerns A-FINAL-F2-I1's narrower runs, not A-FINAL-V4.
+- `UNKNOWN`: exact warning text and whether the full A-FINAL-V4 run emitted only those two warnings.
 
-## MODULE_TEST_RESULT
+## ACTIONS
 
-`.venv/Scripts/python.exe -m pytest tests/test_mcp_incremental_hydration.py -q`: exit 0; `61 passed, 2 warnings in 67.10s`.
+Read the existing `walkthrough.md` and searched local text artifacts for the A-FINAL-V4 identifier and warning records. No tests were rerun, no Contextor MCP queries were made, and no code or configuration was changed.
 
-## TESTS_COLLECTED
+## TEST_RESULT
 
-Izolowany przebieg: 1. Przebieg całego modułu: 61.
+Not rerun, as instructed. The existing narrower results above are not treated as the requested full-run result.
 
-## TESTS_PASSED
+## NEXT_STEP
 
-Izolowany przebieg: 1. Przebieg całego modułu: 61.
-
-## TESTS_FAILED
-
-0 w obu przebiegach.
-
-## TESTS_SKIPPED
-
-0 w obu przebiegach.
-
-## WARNINGS
-
-Po dwa `AuthlibDeprecationWarning` w każdym przebiegu, pochodzące z `fastmcp/server/auth/providers/jwt.py:10` (`authlib.jose`) i `authlib/integrations/httpx_client/assertion_client.py:5` (`httpx`). Brak innych zgłoszonych ostrzeżeń.
-
-## FAILURE_EVIDENCE
-
-NONE; oba polecenia pytest zakończyły się kodem 0, więc brak tracebacków niepowodzeń.
-
-## ASSERTIONS_PRESERVED
-
-Pełny diff nie zawiera zmian w funkcji `test_two_mcp_processes_cannot_enter_local_candidate_concurrently`: zachowano `entered.wait(15)`, `ready.wait(15)`, `assert not update_started.wait(0.4)`, asercje exitcode, statusów `UPDATED`/`ERROR`, tekstu `stale`, końcowego `update_started` oraz rewizji snapshotu.
-
-## PRODUCTION_CODE_UNCHANGED
-
-Tak. `git status --short` wykazał jedynie zmieniony plik testowy i `walkthrough.md`; produkcyjne timeouty i mechanizmy blokowania pozostały bez zmian.
-
-## DIFF_CHECK
-
-`git diff --check`: exit 0. Git wypisał informacyjne ostrzeżenia o przyszłej konwersji LF do CRLF dla testu i raportu.
+STOP. Await `proceduj`.
 
 ## FILES_CHANGED
 
-- `tests/test_mcp_incremental_hydration.py`
+No source, test, or documentation files changed. `walkthrough.md` is the required report and is excluded from changed-file diffs.
 
-`walkthrough.md` jest wyłącznie raportem.
+## ACTUAL_DIFF / FULL_DIFF
 
-## EXACT_DIFFS
-
-ACTUAL_DIFF / FULL_DIFF poniżej. Symbol `␠` oznacza pojedynczą końcową spację w oryginalnym wyjściu `git diff`; zamiana symbolu na spację odtwarza dokładną treść linii.
-
-```diff
-diff --git a/tests/test_mcp_incremental_hydration.py b/tests/test_mcp_incremental_hydration.py
-index 78eee53..b65aa1c 100644
---- a/tests/test_mcp_incremental_hydration.py
-+++ b/tests/test_mcp_incremental_hydration.py
-@@ -125,8 +125,7 @@ def _cross_process_local_candidate_worker(
-     if first:
-         def wait_in_persist(root, candidate):
-             entered.set()
--            if not release.wait(10):
--                raise TimeoutError("cross-process persistence hold expired")
-+            release.wait()
-             return real_persist(root, candidate)
-␠
-         update_file_module._persist_live_engine = wait_in_persist
-```
+`DIFFS=NONE`

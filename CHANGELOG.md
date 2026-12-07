@@ -1,4 +1,70 @@
-2026-11-29 — Windows Registry Security and Runtime Integrity
+2026-12-07 — Runtime Stability, MCP Concurrency, and Analysis Lifecycle
+
+Changed
+
+Refined analysis admission, active job reuse, ownership tracking, and execution lifecycle management.
+
+Improved consistency across operation registration, worker completion tracking, execution metadata, and cleanup paths.
+
+Clarified analysis cancellation boundaries and protected critical persistence and publication phases against interruption.
+
+Strengthened synchronization between full analysis, incremental updates, and canonical state publication.
+
+Improved cross-process isolation, runtime lease handling, and repository-scoped writer coordination.
+
+Refined runtime shutdown and worker lifecycle management.
+
+Moved synchronous MCP tool execution off the asynchronous FastMCP event loop to prevent blocking request processing.
+
+Improved executor lifecycle management, execution context propagation, pending task cancellation, and active worker cleanup.
+
+Preserved public MCP tool signatures, response contracts, and exception propagation.
+
+Fixed
+
+Resolved concurrency-related issues in analysis admission, cancellation, and worker completion tests.
+
+Corrected synchronization and lifecycle handling for cross-process analysis ownership.
+
+Removed module-level warning suppression from the MCP server and worker, restoring standard Python warning visibility.
+
+Updated obsolete synchronous test invocations to comply with the asynchronous MCP dispatch contract.
+
+Eliminated unawaited coroutine warnings caused by outdated test invocations.
+
+Fixed a race condition in cross-process regression tests where an autonomous timeout could prematurely release protected resources and produce false isolation failures.
+
+Testing and Verification
+
+Extended regression coverage for concurrent analysis admission, cancellation boundaries, worker completion, cross-process isolation, and MCP request execution.
+
+Verified synchronous tool offloading, asynchronous execution, signature preservation, and exception propagation.
+
+Verified warning policy preservation and separation of diagnostic output from MCP protocol output.
+
+Validated cross-process locking using real spawned processes and production locking mechanisms.
+
+Preserved existing semantic assertions, production locking contracts, and timeout policies.
+
+Completed the full regression suite using CPython 3.15.2:
+
+7,059 test cases
+
+7,058 passed
+
+1 skipped
+
+0 failures
+
+2 warnings
+
+Verification Notes
+
+No production locking violations were observed during controlled concurrency experiments.
+
+The demonstrated test synchronization defect was resolved; the exact cause of the original historical failure remains unconfirmed.
+
+The exact identities of the two warnings from the final full-suite run were not retained.2026-11-29 — Windows Registry Security and Runtime Integrity
 
 Added
 
