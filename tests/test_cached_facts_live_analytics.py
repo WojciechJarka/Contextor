@@ -8,6 +8,7 @@ minimal invalidation on pure body edits, certainty/completeness freshness preser
 and zero-call execution minimality for pure implementation-body changes.
 """
 
+import asyncio
 from pathlib import Path
 from copy import deepcopy
 from unittest.mock import patch, MagicMock
@@ -347,8 +348,11 @@ def test_snapshot_lifecycle_and_consumer_projection(tmp_path):
     root_resolved = Path(tmp_path).expanduser().resolve()
     _live_engines[str(root_resolved)] = engine
 
-    fn = getattr(get_module_context, "fn", get_module_context)
-    res_raw = fn(str(tmp_path), "contextor.core.analysis.mod", compact=True)
+    res_raw = asyncio.run(
+        get_module_context.fn(
+            str(tmp_path), "contextor.core.analysis.mod", compact=True
+        )
+    )
     res = json.loads(res_raw)
     assert res["metrics"]["layer"] == engine.state.cached_analytics["module_layers"]["contextor.core.analysis.mod"]
     assert res["metrics"]["visibility"] == engine.state.cached_analytics["visibility"]["contextor.core.analysis.mod"]
@@ -480,9 +484,12 @@ def test_explicit_none_cached_marker_snapshot_hydration_and_public_projection(tm
     )
     assert hydrated.state.cached_analytics_state == "deferred"
     assert hydrated.state.cached_analytics["module_layers"][module_name] == "obsolete_layer"
-    fn = getattr(get_module_context, "fn", get_module_context)
     with patch.dict(_live_engines, {str(repo.resolve()): hydrated}):
-        projected = json.loads(fn(str(repo), module_name, compact=True))
+        projected = json.loads(
+            asyncio.run(
+                get_module_context.fn(str(repo), module_name, compact=True)
+            )
+        )
     assert projected["metrics"].get("layer") != "obsolete_layer"
 
 
@@ -718,9 +725,12 @@ def test_isolated_snapshot_hydration_does_not_publish_visibility_from_untrusted_
 
     assert hydrated.state.cached_analytics_state == "stale"
     assert hydrated.state.cached_analytics == {}
-    fn = getattr(get_module_context, "fn", get_module_context)
     with patch.dict(_live_engines, {str(repo.resolve()): hydrated}):
-        projected = json.loads(fn(str(repo), definer, compact=True))
+        projected = json.loads(
+            asyncio.run(
+                get_module_context.fn(str(repo), definer, compact=True)
+            )
+        )
     assert projected["metrics"].get("visibility") != "public"
 
 

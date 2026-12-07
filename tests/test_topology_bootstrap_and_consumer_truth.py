@@ -6,6 +6,7 @@ Proves bootstrap materialization, clean-start oracle parity, snapshot restart,
 pure-RAM reconstruction, get_module_context live projection, and restart preservation.
 """
 
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
 import copy
@@ -240,8 +241,9 @@ def test_consumer_get_module_context_live_projection(tmp_path):
 
 
     # Call get_module_context
-    fn = getattr(get_module_context, "fn", get_module_context)
-    res_raw = fn(str(tmp_path), "app.main", compact=True)
+    res_raw = asyncio.run(
+        get_module_context.fn(str(tmp_path), "app.main", compact=True)
+    )
     res = json.loads(res_raw)
 
 

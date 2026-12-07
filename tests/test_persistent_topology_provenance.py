@@ -6,6 +6,7 @@ Proves persistent provenance across snapshot save/reload, stale non-empty guard,
 fresh snapshot preservation, legacy snapshot reconstruction, and consumer guard.
 """
 
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
 import copy
@@ -100,8 +101,9 @@ def test_stale_non_empty_snapshot_restart_and_consumer_guard(tmp_path):
     root_resolved = Path(tmp_path).expanduser().resolve()
     _live_engines[str(root_resolved)] = engine
 
-    fn = getattr(get_module_context, "fn", get_module_context)
-    res_raw = fn(str(tmp_path), "app.main", compact=True)
+    res_raw = asyncio.run(
+        get_module_context.fn(str(tmp_path), "app.main", compact=True)
+    )
     res = json.loads(res_raw)
 
     # Consumer guard: must NOT claim live_canonical_graph when stale
@@ -150,8 +152,9 @@ def test_fresh_snapshot_restart_preservation(tmp_path):
     root_resolved = Path(tmp_path).expanduser().resolve()
     _live_engines[str(root_resolved)] = engine
 
-    fn = getattr(get_module_context, "fn", get_module_context)
-    res_raw = fn(str(tmp_path), "app.main", compact=True)
+    res_raw = asyncio.run(
+        get_module_context.fn(str(tmp_path), "app.main", compact=True)
+    )
     res = json.loads(res_raw)
     assert res["metrics_source"] == "live_canonical_topology"
     assert res["metrics"]["pagerank"] == topo["pagerank"]["app.main"]

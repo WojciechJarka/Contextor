@@ -1,142 +1,170 @@
-# A14-I1 — eliminacja globalnego wyciszania warnings
+# A-FINAL-F1-I1
 
-## DIRECT_EVIDENCE
+## IMPLEMENTATION
 
-Przed patchem dokładne anchory odpowiadały instrukcji: `contextor/mcp_server.py:120,173-174`, `contextor/mcp_worker.py:9,12`. Po usunięciu filtrów `import warnings` nie miał innych konsumentów w tych modułach. Wywołania były modułowe, więc obejmowały import i późniejszą pracę interpretera; wcześniejsze A14-D1 potwierdziło, że domyślny CPython kieruje ostrzeżenia na stderr.
+W sześciu wskazanych miejscach testy wywołują zarejestrowane narzędzie asynchroniczne przez `asyncio.run(get_module_context.fn(...))`. Do trzech sekcji importów dodano `asyncio`. Argumenty wywołań i `json.loads` zachowano.
 
-## CODE_PATH_PROVED
+## TESTS_COLLECTED
 
-Usunięto oba globalne `warnings.filterwarnings("ignore")` wraz z nieużywanymi importami. Nie dodano zamiennika. Test tworzy świeży interpreter osobno dla `contextor.mcp_server` i `contextor.mcp_worker`, ustawia `UserWarning` na `always`, importuje moduł i sprawdza widoczność znacznika na stderr oraz jego brak na stdout.
+48 (w trzech wskazanych plikach).
 
-## CONTRACT_PROVED
+## TESTS_PASSED
 
-Test sprawdza zachowanie polityki procesu po imporcie bez porównywania całej listy `warnings.filters`. Jest niezależny od wewnętrznej reprezentacji filtrów i weryfikuje pozytywny oraz negatywny kanał wyjścia. Nie zmieniono transportów, logowania, executorów ani lifecycle serwera.
+48. Polecenie: `.venv/Scripts/python.exe -X tracemalloc=10 -m pytest tests/test_cached_facts_live_analytics.py tests/test_persistent_topology_provenance.py tests/test_topology_bootstrap_and_consumer_truth.py -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning -q`
 
-## TESTS_EXECUTED
+## TESTS_FAILED
 
-`.venv\Scripts\python.exe -m pytest tests/test_mcp_transport_output.py tests/test_imports.py tests/mcp/test_mcp_dispatch_concurrency.py tests/test_mcp_persistent_http_runner.py tests/test_mcp_shared_backend_server_mode.py tests/test_mcp_child_process_cleanup.py -q`
+0.
 
-`rg -n 'warnings\.filterwarnings|warnings\.simplefilter|warnings\.catch_warnings|warnings\.resetwarnings' contextor -g '*.py'`
+## TESTS_SKIPPED
 
-`git diff --check`
-
-## TESTS_RESULTS
-
-Pytest: `73 passed, 2 warnings in 37.42s`, exit code 0. `rg`: brak trafień, exit code 1 (oczekiwany dla pustego wyniku). `git diff --check`: exit code 0, bez błędów whitespace. Git podał jedynie informacje o przyszłej konwersji LF do CRLF w working copy.
+0.
 
 ## WARNINGS
 
-Dwa zewnętrzne `AuthlibDeprecationWarning` podczas pytest: `.venv/Lib/site-packages/fastmcp/server/auth/providers/jwt.py:10` (`authlib.jose`) oraz `.venv/Lib/site-packages/authlib/integrations/httpx_client/assertion_client.py:5` (`httpx`). Nie zmieniano bibliotek ani zależności.
+2 ostrzeżenia zależności: `AuthlibDeprecationWarning` z `.venv/Lib/site-packages/fastmcp/server/auth/providers/jwt.py:10` dotyczące `authlib.jose`; `AuthlibDeprecationWarning` z `.venv/Lib/site-packages/authlib/integrations/httpx_client/assertion_client.py:5` dotyczące modułu `httpx`. Brak `RuntimeWarning` i `PytestUnraisableExceptionWarning`. Wynik: `48 passed, 2 warnings in 189.67s`, exit code 0.
 
-## LIMITATIONS
+## FAILURE_EVIDENCE
 
-Nie uruchamiano serwera MCP ani pełnego suite. Test bada politykę warnings po imporcie w świeżym interpreterze i rozdzielenie stdout/stderr dla znacznika, nie surową sesję JSON-RPC. Kod serwera MCP zmieniony w repo wymaga restartu uruchomionego procesu, aby nowa wersja została załadowana; restartu nie wykonywano. Nie certyfikowano runtime adoption.
+NONE.
+
+## ASSERTIONS_PRESERVED
+
+Pełny diff poniżej nie zmienia asercji, parametryzacji, fixture, mocków ani zakresów `patch.dict`. Zachowano import zarejestrowanego narzędzia MCP.
+
+## PRODUCTION_CODE_UNCHANGED
+
+Tak. `git status --short` wykazał wyłącznie trzy zmienione pliki testowe oraz `walkthrough.md`.
+
+## DIFF_CHECK
+
+`git diff --check`: exit code 0. Git wypisał informacyjne ostrzeżenia o przyszłej konwersji LF do CRLF dla trzech plików testowych i `walkthrough.md`.
 
 ## FILES_CHANGED
 
-- `contextor/mcp_server.py`
-- `contextor/mcp_worker.py`
-- `tests/test_mcp_transport_output.py`
+- `tests/test_cached_facts_live_analytics.py`
+- `tests/test_persistent_topology_provenance.py`
+- `tests/test_topology_bootstrap_and_consumer_truth.py`
 
-`walkthrough.md` jest tylko raportem i nie jest liczony jako production/test changed file. Inne istniejące zmiany robocze pozostawiono nietknięte.
+`walkthrough.md` jest wyłącznie raportem.
 
-## FULL_DIFFS
+## EXACT_DIFFS
 
-### `contextor/mcp_server.py`
+ACTUAL_DIFF / FULL_DIFF, bez skrótów. Symbol `␠` oznacza pojedynczą końcową spację w oryginalnym wyjściu `git diff`; jego zamiana na spację odtwarza bajtowo treść linii:
 
 ```diff
-diff --git a/contextor/mcp_server.py b/contextor/mcp_server.py
-index bfe557e..333ef2d 100644
---- a/contextor/mcp_server.py
-+++ b/contextor/mcp_server.py
-@@ -117,7 +117,6 @@ import hashlib
- import hmac
- import os
- import sys
--import warnings
- from concurrent.futures import ThreadPoolExecutor
- from contextlib import contextmanager
+diff --git a/tests/test_cached_facts_live_analytics.py b/tests/test_cached_facts_live_analytics.py
+index bfa2382..fce61f6 100644
+--- a/tests/test_cached_facts_live_analytics.py
++++ b/tests/test_cached_facts_live_analytics.py
+@@ -8,6 +8,7 @@ minimal invalidation on pure body edits, certainty/completeness freshness preser
+ and zero-call execution minimality for pure implementation-body changes.
+ """
+␠
++import asyncio
  from pathlib import Path
-@@ -170,9 +169,6 @@ def _ensure_virtual_environment() -> None:
- 
- _ensure_virtual_environment()
- 
--# Suppress all warnings (like AuthlibDeprecationWarning) to prevent JSON-RPC stream corruption
--warnings.filterwarnings("ignore")
--
- from typing import Any, Callable
- 
- import uvicorn
-```
-
-### `contextor/mcp_worker.py`
-
-```diff
-diff --git a/contextor/mcp_worker.py b/contextor/mcp_worker.py
-index d379879..c58cf16 100644
---- a/contextor/mcp_worker.py
-+++ b/contextor/mcp_worker.py
-@@ -6,11 +6,8 @@ import argparse
- import multiprocessing
- import sys
- import traceback
--import warnings
- from pathlib import Path
- 
--warnings.filterwarnings("ignore")
--
- 
- def _log(message: str) -> None:
-     print(message, file=sys.stderr, flush=True)
-```
-
-### `tests/test_mcp_transport_output.py`
-
-```diff
-diff --git a/tests/test_mcp_transport_output.py b/tests/test_mcp_transport_output.py
-index 001971c..d890590 100644
---- a/tests/test_mcp_transport_output.py
-+++ b/tests/test_mcp_transport_output.py
-@@ -29,3 +29,41 @@ def test_registered_string_tool_emits_content_without_structured_content():
-         assert payload["status"] == "synthetic_ok"
-     finally:
-         mcp.remove_tool(name)
-+
-+
-+def test_mcp_imports_preserve_warning_policy():
-+    import subprocess
-+    import sys
-+
-+    for module_name in (
-+        "contextor.mcp_server",
-+        "contextor.mcp_worker",
-+    ):
-+        result = subprocess.run(
-+            [
-+                sys.executable,
-+                "-c",
-+                (
-+                    "import importlib, warnings, sys\n"
-+                    "warnings.simplefilter('always')\n"
-+                    "importlib.import_module(sys.argv[1])\n"
-+                    "warnings.warn("
-+                    "'contextor-warning-policy-probe', "
-+                    "UserWarning)\n"
-+                ),
-+                module_name,
-+            ],
-+            capture_output=True,
-+            text=True,
-+            check=True,
+ from copy import deepcopy
+ from unittest.mock import patch, MagicMock
+@@ -347,8 +348,11 @@ def test_snapshot_lifecycle_and_consumer_projection(tmp_path):
+     root_resolved = Path(tmp_path).expanduser().resolve()
+     _live_engines[str(root_resolved)] = engine
+␠
+-    fn = getattr(get_module_context, "fn", get_module_context)
+-    res_raw = fn(str(tmp_path), "contextor.core.analysis.mod", compact=True)
++    res_raw = asyncio.run(
++        get_module_context.fn(
++            str(tmp_path), "contextor.core.analysis.mod", compact=True
 +        )
-+
-+        assert (
-+            "contextor-warning-policy-probe"
-+            in result.stderr
-+        ), module_name
-+
-+        assert (
-+            "contextor-warning-policy-probe"
-+            not in result.stdout
-+        ), module_name
++    )
+     res = json.loads(res_raw)
+     assert res["metrics"]["layer"] == engine.state.cached_analytics["module_layers"]["contextor.core.analysis.mod"]
+     assert res["metrics"]["visibility"] == engine.state.cached_analytics["visibility"]["contextor.core.analysis.mod"]
+@@ -480,9 +484,12 @@ def test_explicit_none_cached_marker_snapshot_hydration_and_public_projection(tm
+     )
+     assert hydrated.state.cached_analytics_state == "deferred"
+     assert hydrated.state.cached_analytics["module_layers"][module_name] == "obsolete_layer"
+-    fn = getattr(get_module_context, "fn", get_module_context)
+     with patch.dict(_live_engines, {str(repo.resolve()): hydrated}):
+-        projected = json.loads(fn(str(repo), module_name, compact=True))
++        projected = json.loads(
++            asyncio.run(
++                get_module_context.fn(str(repo), module_name, compact=True)
++            )
++        )
+     assert projected["metrics"].get("layer") != "obsolete_layer"
+␠
+␠
+@@ -718,9 +725,12 @@ def test_isolated_snapshot_hydration_does_not_publish_visibility_from_untrusted_
+␠
+     assert hydrated.state.cached_analytics_state == "stale"
+     assert hydrated.state.cached_analytics == {}
+-    fn = getattr(get_module_context, "fn", get_module_context)
+     with patch.dict(_live_engines, {str(repo.resolve()): hydrated}):
+-        projected = json.loads(fn(str(repo), definer, compact=True))
++        projected = json.loads(
++            asyncio.run(
++                get_module_context.fn(str(repo), definer, compact=True)
++            )
++        )
+     assert projected["metrics"].get("visibility") != "public"
+␠
+␠
+diff --git a/tests/test_persistent_topology_provenance.py b/tests/test_persistent_topology_provenance.py
+index 550bda3..ff30e30 100644
+--- a/tests/test_persistent_topology_provenance.py
++++ b/tests/test_persistent_topology_provenance.py
+@@ -6,6 +6,7 @@ Proves persistent provenance across snapshot save/reload, stale non-empty guard,
+ fresh snapshot preservation, legacy snapshot reconstruction, and consumer guard.
+ """
+␠
++import asyncio
+ from pathlib import Path
+ from unittest.mock import patch
+ import copy
+@@ -100,8 +101,9 @@ def test_stale_non_empty_snapshot_restart_and_consumer_guard(tmp_path):
+     root_resolved = Path(tmp_path).expanduser().resolve()
+     _live_engines[str(root_resolved)] = engine
+␠
+-    fn = getattr(get_module_context, "fn", get_module_context)
+-    res_raw = fn(str(tmp_path), "app.main", compact=True)
++    res_raw = asyncio.run(
++        get_module_context.fn(str(tmp_path), "app.main", compact=True)
++    )
+     res = json.loads(res_raw)
+␠
+     # Consumer guard: must NOT claim live_canonical_graph when stale
+@@ -150,8 +152,9 @@ def test_fresh_snapshot_restart_preservation(tmp_path):
+     root_resolved = Path(tmp_path).expanduser().resolve()
+     _live_engines[str(root_resolved)] = engine
+␠
+-    fn = getattr(get_module_context, "fn", get_module_context)
+-    res_raw = fn(str(tmp_path), "app.main", compact=True)
++    res_raw = asyncio.run(
++        get_module_context.fn(str(tmp_path), "app.main", compact=True)
++    )
+     res = json.loads(res_raw)
+     assert res["metrics_source"] == "live_canonical_topology"
+     assert res["metrics"]["pagerank"] == topo["pagerank"]["app.main"]
+diff --git a/tests/test_topology_bootstrap_and_consumer_truth.py b/tests/test_topology_bootstrap_and_consumer_truth.py
+index 5496518..ee2346e 100644
+--- a/tests/test_topology_bootstrap_and_consumer_truth.py
++++ b/tests/test_topology_bootstrap_and_consumer_truth.py
+@@ -6,6 +6,7 @@ Proves bootstrap materialization, clean-start oracle parity, snapshot restart,
+ pure-RAM reconstruction, get_module_context live projection, and restart preservation.
+ """
+␠
++import asyncio
+ from pathlib import Path
+ from unittest.mock import patch
+ import copy
+@@ -240,8 +241,9 @@ def test_consumer_get_module_context_live_projection(tmp_path):
+␠
+␠
+     # Call get_module_context
+-    fn = getattr(get_module_context, "fn", get_module_context)
+-    res_raw = fn(str(tmp_path), "app.main", compact=True)
++    res_raw = asyncio.run(
++        get_module_context.fn(str(tmp_path), "app.main", compact=True)
++    )
+     res = json.loads(res_raw)
 ```
