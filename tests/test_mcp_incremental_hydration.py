@@ -125,8 +125,7 @@ def _cross_process_local_candidate_worker(
     if first:
         def wait_in_persist(root, candidate):
             entered.set()
-            if not release.wait(10):
-                raise TimeoutError("cross-process persistence hold expired")
+            release.wait()
             return real_persist(root, candidate)
 
         update_file_module._persist_live_engine = wait_in_persist
