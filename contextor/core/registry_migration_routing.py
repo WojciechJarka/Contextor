@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from contextor.core.registry_migration_inventory import (
@@ -146,49 +147,18 @@ def _read_published_registry_root(
         ) from exc
 
 
-def _publish_registry_root(
+def _publish_routing_record(
     directory: Path,
-    generation: str,
-) -> Path:
-    """Publish routing once, without replacing existing routing.
-
-    The caller must hold exclusive migration admission and
-    must have completed verified registry copying.
-
-    This operation does not authorize or verify the payload.
-    """
-    if os.name != "nt":
-        raise RegistryMigrationError(
-            "Registry migration routing requires Windows"
-        )
-
+    record: dict,
+    *,
+    validator: Callable[[Path], None] | None = None,
+) -> None:
+    """Publish a record once using an atomic same-directory rename."""
     temporary: Path | None = None
 
     try:
-        directory = _assert_plain_directory_path(
-            directory
-        )
-
-        validate_private_directory(directory)
-
-        if (
-            _read_published_registry_root(directory)
-            is not None
-        ):
-            raise RegistryMigrationError(
-                "Registry routing is already published"
-            )
-
-        destination = _validate_generation_root(
-            directory,
-            generation,
-        )
-
         payload = json.dumps(
-            {
-                "schema_version": ROUTING_SCHEMA_VERSION,
-                "generation": generation,
-            },
+            record,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -212,14 +182,67 @@ def _publish_registry_root(
             stream.flush()
             os.fsync(stream.fileno())
 
-        # On Windows, os.rename refuses an existing target.
-        # Source and target belong to the same directory.
+        if validator is not None:
+            validator(temporary)
+
         os.rename(
             temporary,
             directory / ROUTING_FILE_NAME,
         )
 
         temporary = None
+
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _publish_registry_root(
+    directory: Path,
+    generation: str,
+) -> Path:
+    """Publish routing once, without replacing existing routing.
+
+    The caller must hold exclusive migration admission and
+    must have completed verified registry copying.
+
+    This operation does not authorize or verify the payload.
+    """
+    if os.name != "nt":
+        raise RegistryMigrationError(
+            "Registry migration routing requires Windows"
+        )
+
+    try:
+        directory = _assert_plain_directory_path(
+            directory
+        )
+
+        validate_private_directory(directory)
+
+        if (
+            _read_published_registry_root(directory)
+            is not None
+        ):
+            raise RegistryMigrationError(
+                "Registry routing is already published"
+            )
+
+        destination = _validate_generation_root(
+            directory,
+            generation,
+        )
+
+        _publish_routing_record(
+            directory,
+            {
+                "schema_version": ROUTING_SCHEMA_VERSION,
+                "generation": generation,
+            },
+        )
 
         return destination
 
@@ -236,10 +259,4 @@ def _publish_registry_root(
             "Cannot publish registry routing"
         ) from exc
 
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
 

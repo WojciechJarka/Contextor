@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -19,7 +20,13 @@ from contextor.core.registry_migration_copy import (
     _assert_disjoint_roots,
 )
 from contextor.core.registry_migration_inventory import (
+    RegistryMigrationError,
     _assert_plain_directory_path,
+    _read_stable_file,
+)
+from contextor.core.registry_migration_routing import (
+    ROUTING_FILE_NAME,
+    _publish_routing_record,
 )
 from contextor.core.shared_exclusive_lock import (
     LockMode,
@@ -39,6 +46,7 @@ from contextor.core.windows_user_profile import (
 
 
 REGISTRY_STORAGE_DIRECTORY_NAME = "registry"
+RETIREMENT_SCHEMA_VERSION = 1
 
 
 def _legacy_coordination_directory() -> Path:
@@ -68,6 +76,110 @@ def _validate_legacy_coordination_lock(path: Path) -> None:
     _validate_lock_file(path)
 
     _assert_filesystem_object_acl(path)
+
+
+def _validate_retirement_file(path: Path) -> None:
+    """Check integrity of a legacy coordination record."""
+    path.lstat()
+    _validate_lock_file(path)
+    _assert_filesystem_object_acl(path)
+
+
+def _read_legacy_retirement(
+    directory: Path,
+) -> Path | None:
+    """Read the pinned migration source from a retirement record."""
+    path = directory / ROUTING_FILE_NAME
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+
+    try:
+        _validate_retirement_file(path)
+
+        record = json.loads(
+            _read_stable_file(path)
+        )
+
+        if (
+            not isinstance(record, dict)
+            or set(record) != {
+                "schema_version",
+                "state",
+                "source",
+            }
+            or type(record["schema_version"]) is not int
+            or record["schema_version"]
+            != RETIREMENT_SCHEMA_VERSION
+            or record["state"] != "retired"
+            or not isinstance(record["source"], str)
+            or not record["source"]
+        ):
+            raise RegistryMigrationError(
+                "Unsupported legacy routing record; "
+                "storage transition cannot continue"
+            )
+
+        source = Path(record["source"])
+
+        if (
+            not source.is_absolute()
+            or ".." in source.parts
+        ):
+            raise RegistryMigrationError(
+                "Invalid retirement source path"
+            )
+
+        return source
+
+    except RegistryMigrationError:
+        raise
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+    ) as exc:
+        raise RegistryMigrationError(
+            "Cannot read legacy retirement record"
+        ) from exc
+
+
+def _publish_legacy_retirement(
+    directory: Path,
+    source: Path,
+) -> None:
+    """Retire the old authority without replacing existing routing.
+
+    Requires exclusive admission in both storage locations.
+    """
+    source = _assert_plain_directory_path(source)
+
+    existing = _read_legacy_retirement(directory)
+
+    if existing is not None:
+        if existing != source:
+            raise RegistryMigrationError(
+                "Retirement source conflicts with migration source"
+            )
+        return
+
+    _publish_routing_record(
+        directory,
+        {
+            "schema_version": RETIREMENT_SCHEMA_VERSION,
+            "state": "retired",
+            "source": str(source),
+        },
+        validator=_validate_retirement_file,
+    )
+
+    if _read_legacy_retirement(directory) != source:
+        raise RegistryMigrationError(
+            "Legacy retirement publication verification failed"
+        )
 
 
 def provision_registry_storage_directory() -> Path:
