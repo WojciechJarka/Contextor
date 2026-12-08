@@ -492,3 +492,32 @@ def validate_private_directory(
         ) from exc
 
     return directory
+
+
+def ensure_private_directory(
+    parent: str | Path,
+    name: str,
+    *,
+    allow_system_owner: bool = False,
+) -> Path:
+    """Create or validate a private directory without repairing it.
+
+    Ancestor trust remains the caller's responsibility.
+    """
+    try:
+        directory = create_private_directory(
+            parent,
+            name,
+            allow_system_owner=allow_system_owner,
+        )
+    except PrivateDirectoryError:
+        raise
+    except OSError as exc:
+        from winerror import ERROR_ALREADY_EXISTS
+
+        if getattr(exc, "winerror", None) != ERROR_ALREADY_EXISTS:
+            raise
+
+        directory = Path(parent).expanduser() / name
+
+    return validate_private_directory(directory)
