@@ -52,30 +52,6 @@ def _assert_legacy_registry_reset() -> None:
         )
 
 
-def _ensure_default_windows_registry_root() -> Path:
-    """Create or validate the private default registry."""
-    from contextor.core.windows_private_directory import (
-        create_private_directory,
-        validate_private_directory,
-    )
-
-    _assert_legacy_registry_reset()
-
-    directory = _default_windows_registry_path()
-
-    try:
-        create_private_directory(
-            directory.parent,
-            directory.name,
-            allow_system_owner=True,
-        )
-    except OSError as exc:
-        if getattr(exc, "winerror", None) != 183:
-            raise
-
-    return validate_private_directory(directory)
-
-
 def _registry_root_before_resolution() -> Path:
     """Resolve the registry path without creating storage."""
 
@@ -92,82 +68,42 @@ def _registry_root_before_resolution() -> Path:
 
 
 def _resolve_repository_registry_root() -> Path:
-    """Resolve the configured or default registry root."""
+    """Resolve the single authoritative registry."""
+    if os.name != "nt":
+        configured = _configured_registry_root()
+
+        if configured is not None:
+            return configured.resolve()
+
+        return _legacy_installation_registry_path()
+
+    from contextor.core.registry_process_admission import (
+        ensure_process_registry_admission,
+    )
+    from contextor.core.registry_migration_inventory import (
+        RegistryMigrationError,
+    )
+
+    published = ensure_process_registry_admission()
 
     configured = _configured_registry_root()
 
     if configured is not None:
-        return configured.resolve()
-
-    if os.name == "nt":
-        return _ensure_default_windows_registry_root()
-
-    return _legacy_installation_registry_path()
-
-
-def _ensure_registry_runtime_admission() -> None:
-    """Establish process admission on supported platforms."""
-
-    if os.name == "nt":
-        from contextor.core.registry_process_admission import (
-            ensure_process_registry_admission,
-        )
-
-        ensure_process_registry_admission()
-
-
-def _published_registry_root() -> Path | None:
-    """Resolve published Windows migration routing, if present."""
-
-    if os.name != "nt":
-        return None
-
-    from contextor.core import registry_admission
-    from contextor.core.registry_migration_routing import (
-        _read_published_registry_root,
-    )
-
-    directory = (
-        registry_admission
-        .provision_registry_admission_directory()
-    )
-
-    return _read_published_registry_root(
-        directory
-    )
-
-
-def repository_registry_root() -> Path:
-    """Return the authoritative registry after runtime admission."""
-
-    _ensure_registry_runtime_admission()
-
-    published = _published_registry_root()
-
-    if published is None:
-        return _resolve_repository_registry_root()
-
-    configured = os.environ.get(
-        "CONTEXTOR_REGISTRY_DIR", ""
-    ).strip()
-
-    if configured:
-        from contextor.core.registry_migration_inventory import (
-            RegistryMigrationError,
-        )
-
-        configured_root = (
-            Path(configured)
-            .expanduser()
-            .resolve()
-        )
-
-        if configured_root != published.resolve():
+        if (
+            not configured.is_absolute()
+            or ".." in configured.parts
+            or configured != published
+        ):
             raise RegistryMigrationError(
                 "Registry override conflicts with published routing"
             )
 
     return published
+
+
+def repository_registry_root() -> Path:
+    """Return the authoritative registry after runtime admission."""
+    return _resolve_repository_registry_root()
 
 
 __all__ = ["repository_registry_root"]

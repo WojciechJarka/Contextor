@@ -8,6 +8,7 @@ from pathlib import Path
 
 from contextor.core.reporting_engine.persistent_registry import PersistentIdentityRegistry
 from contextor.mcp import query_helpers
+from tests.registry_process_isolation import isolated_registry_process
 
 @pytest.fixture
 def temp_repo(tmp_path):
@@ -556,11 +557,13 @@ def test_constructor_waits_for_registry_lock_held_by_another_process(temp_repo):
     recovery_entered = context.Event()
     constructor_completed = context.Event()
     outcome = context.Queue()
-    holder = context.Process(
+    holder = isolated_registry_process(
+        context,
         target=_hold_registry_lock_process,
         args=(temp_repo, holder_acquired, release_holder),
     )
-    constructor = context.Process(
+    constructor = isolated_registry_process(
+        context,
         target=_observe_registry_constructor_process,
         args=(
             temp_repo,
@@ -602,7 +605,8 @@ def test_constructor_holds_registry_os_lock_during_recovery_and_load(temp_repo):
     attempt_probe = context.Event()
     probe_attempted = context.Event()
     probe_acquired = context.Event()
-    probe = context.Process(
+    probe = isolated_registry_process(
+        context,
         target=_probe_registry_lock_process,
         args=(temp_repo, probe_ready, attempt_probe, probe_attempted, probe_acquired),
     )
@@ -612,7 +616,8 @@ def test_constructor_holds_registry_os_lock_during_recovery_and_load(temp_repo):
     release_load = context.Event()
     constructor_completed = context.Event()
     outcome = context.Queue()
-    constructor = context.Process(
+    constructor = isolated_registry_process(
+        context,
         target=_pause_registry_constructor_process,
         args=(
             temp_repo,
@@ -669,7 +674,8 @@ def test_constructor_does_not_consume_active_writer_staging_and_loads_commit(tem
     release_writer = context.Event()
     writer_completed = context.Event()
     writer_outcome = context.Queue()
-    writer = context.Process(
+    writer = isolated_registry_process(
+        context,
         target=_pause_registry_writer_replace_process,
         args=(temp_repo, staged, release_writer, writer_completed, writer_outcome),
     )
@@ -677,7 +683,8 @@ def test_constructor_does_not_consume_active_writer_staging_and_loads_commit(tem
     recovery_entered = context.Event()
     constructor_completed = context.Event()
     constructor_outcome = context.Queue()
-    constructor = context.Process(
+    constructor = isolated_registry_process(
+        context,
         target=_observe_registry_constructor_process,
         args=(
             temp_repo,
@@ -748,7 +755,8 @@ def test_constructor_releases_registry_lock_after_recovery_or_load_failure(
     failed = context.Event()
     release_failure = context.Event()
     failure_outcome = context.Queue()
-    failing_process = context.Process(
+    failing_process = isolated_registry_process(
+        context,
         target=_fail_registry_constructor_process,
         args=(
             temp_repo,
@@ -762,7 +770,8 @@ def test_constructor_releases_registry_lock_after_recovery_or_load_failure(
     probe_started = context.Event()
     probe_completed = context.Event()
     probe_outcome = context.Queue()
-    probe = context.Process(
+    probe = isolated_registry_process(
+        context,
         target=_probe_registry_constructor_process,
         args=(temp_repo, probe_started, probe_completed, probe_outcome),
     )

@@ -91,7 +91,7 @@ def _generation_names(directory):
 
 
 def _migrate():
-    return migration._migrate_registry_storage_offline(
+    return migration.migrate_registry_offline(
         accept_unverified_legacy_payload=True
     )
 
@@ -140,7 +140,7 @@ def test_explicit_acceptance_required_before_admission(
         lambda: pytest.fail("admission must not start"),
     )
     with pytest.raises(RegistryMigrationError, match="explicit"):
-        migration._migrate_registry_storage_offline()
+        migration.migrate_registry_offline()
     assert _record(legacy).exists() is False
     assert not _coordination(private_root).exists()
     assert source.is_dir()

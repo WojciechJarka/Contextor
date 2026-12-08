@@ -37,10 +37,12 @@ from contextor.core.windows_private_directory import (
     _assert_filesystem_object_acl,
     _assert_trusted_parent_acl,
     ensure_private_directory,
+    validate_private_directory,
 )
 from contextor.core.windows_private_storage import (
     _assert_storage_ancestor_chain,
     provision_private_storage,
+    validate_private_storage,
 )
 from contextor.core.windows_user_profile import (
     current_windows_user_profile,
@@ -245,6 +247,16 @@ def provision_registry_storage_directory() -> Path:
     )
 
 
+def validate_registry_storage_directory() -> Path:
+    """Validate the existing registry coordination directory."""
+    return validate_private_directory(
+        _assert_plain_directory_path(
+            validate_private_storage()
+            / REGISTRY_STORAGE_DIRECTORY_NAME
+        )
+    )
+
+
 @contextmanager
 def registry_storage_transition_admission(
     *,
@@ -288,5 +300,6 @@ def registry_storage_transition_admission(
 
 __all__ = [
     "provision_registry_storage_directory",
+    "validate_registry_storage_directory",
     "registry_storage_transition_admission",
 ]

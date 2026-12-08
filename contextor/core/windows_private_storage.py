@@ -10,6 +10,7 @@ from contextor.core.windows_private_directory import (
     _assert_existing_ancestor_acl,
     _assert_trusted_parent_acl,
     ensure_private_directory,
+    validate_private_directory,
 )
 from contextor.core.registry_migration_inventory import (
     _assert_plain_directory_path,
@@ -78,6 +79,28 @@ def private_storage_path() -> Path:
         windows_application_data_directory()
         / APPLICATION_DIRECTORY_NAME
         / PRIVATE_STORAGE_DIRECTORY_NAME
+    )
+
+
+def validate_private_storage() -> Path:
+    """Validate existing private storage without creating it."""
+    base = _assert_storage_ancestor_chain(
+        windows_application_data_directory()
+    )
+
+    application = _assert_plain_directory_path(
+        base / APPLICATION_DIRECTORY_NAME
+    )
+
+    _assert_trusted_parent_acl(
+        application,
+        allow_system_owner=True,
+    )
+
+    return validate_private_directory(
+        _assert_plain_directory_path(
+            application / PRIVATE_STORAGE_DIRECTORY_NAME
+        )
     )
 
 
@@ -166,5 +189,6 @@ def provision_private_storage() -> Path:
 __all__ = [
     "windows_application_data_directory",
     "private_storage_path",
+    "validate_private_storage",
     "provision_private_storage",
 ]

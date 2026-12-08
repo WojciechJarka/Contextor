@@ -10,6 +10,7 @@ from contextor.core.live_state import CanonicalLiveServer, LiveStateClient
 from contextor.core.live_state.ipc import CanonicalMutationCoordinator
 from contextor.core.live_state.runtime import _repository_mutation_guard
 from contextor.core.live_state.store import SnapshotRevisionConflict
+from tests.registry_process_isolation import isolated_python_command
 
 
 pytestmark = pytest.mark.live
@@ -716,7 +717,9 @@ print(json.dumps({
 }))
 """
     child = subprocess.run(
-        [sys.executable, "-c", child_code, str(repo)],
+        isolated_python_command(
+            [sys.executable, "-c", child_code, str(repo)]
+        ),
         cwd=str(Path(__file__).resolve().parents[1]),
         env=os.environ.copy(),
         text=True,

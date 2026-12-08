@@ -52,7 +52,7 @@ def domain(tmp_path, monkeypatch):
 
 
 def _initialize():
-    return migration._initialize_empty_registry_storage(
+    return migration.initialize_empty_registry_storage(
         confirm_no_legacy_payload=True
     )
 
@@ -67,7 +67,7 @@ def _coordination(profile):
 
 def test_explicit_confirmation_precedes_all_effects(domain):
     with pytest.raises(RegistryMigrationError, match="Explicit"):
-        migration._initialize_empty_registry_storage()
+        migration.initialize_empty_registry_storage()
     assert not _legacy(domain).exists()
     assert not (domain / storage.APPLICATION_DIRECTORY_NAME).exists()
 
@@ -133,13 +133,13 @@ def test_old_routing_format_blocks_without_rewriting(domain):
 def test_payload_migration_rejects_null_retirement(domain):
     _initialize()
     with pytest.raises(RegistryMigrationError, match="already published"):
-        migration._migrate_registry_storage_offline(
+        migration.migrate_registry_offline(
             accept_unverified_legacy_payload=True
         )
     # A retirement-only state can occur after interrupted publication.
     (_coordination(domain) / routing.ROUTING_FILE_NAME).unlink()
     with pytest.raises(RegistryMigrationError, match="Empty storage initialization"):
-        migration._migrate_registry_storage_offline(
+        migration.migrate_registry_offline(
             accept_unverified_legacy_payload=True
         )
 

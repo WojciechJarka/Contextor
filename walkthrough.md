@@ -1,698 +1,600 @@
-# MCP-15-I4C1 — EMPTY STORAGE INITIALIZATION
+# MCP-15-I4C2-I2E — LIVE READINESS BARRIER
 
-## IMPLEMENTATION
+## READINESS_CONTRACT
 
-DIRECT_EVIDENCE: `registry_storage_transition.py` introduces a typed retirement record whose `source=None` represents empty initialization. The retirement reader validates the record and wraps admission validation failures as `RegistryMigrationError`. The empty-admission path creates absent legacy coordination directory and lock, then acquires legacy and destination exclusive locks. `registry_migration.py` adds the private `_initialize_empty_registry_storage` entry point; no runtime consumer or public export was added.
+- CODE_PATH_PROVED: `CanonicalLiveServer._dispatch` odczytuje `authority_ready_reader` przed obsługą operacji z wyjątkiem wewnętrznego `_recovery_lifecycle_wake`; gdy wynik nie jest literalnym `True`, dopuszcza tylko `authority_status`, a pozostałym zwraca `{"status":"error","error":"authority_not_ready"}`. Domyślne `None` zachowuje działanie serwerów in-memory.
+- CODE_PATH_PROVED: `run_service` przekazuje reader oparty na istniejącym `service_ready_committed`, stanie wątku i `_stop`. Nie zmieniono kolejności publikacji endpointu, bind, parity, event handoff ani commit READY.
+- CODE_PATH_PROVED: `_verified_existing_client` wymaga `authority_ready is True` po weryfikacji tożsamości; brak gotowości zwraca `None` z powodem `AUTHORITY_NOT_READY`.
 
-## EMPTY_STORAGE_CONTRACT
+## LIVENESS_PRESERVED
 
-CONTRACT_PROVED by focused tests: explicit `confirm_no_legacy_payload=True` is required before storage effects; configured override and either existing legacy location block initialization; fresh initialization publishes an empty generation and a `source=null` retirement record. The no-legacy check runs before admission and again under both exclusive locks. The second check rejects a source appearing between those points.
+- CODE_PATH_PROVED: `_status_matches_endpoint` i `AuthorityLivenessVerifier` pozostały bez zmian. `authority_status` zwraca pola tożsamości także przed READY. Test z rzeczywistym lease i `authority_ready=False` został dodany, ale jego wykonanie zatrzymał wcześniejszy błąd DPAPI.
+- CONTRACT_PROVED: cztery warianty `False`, brak pola, `1`, `"true"` odrzuciły attach; mock gotowego autorytetu używa `True`. Testy liveness nie były zmieniane.
 
-## LEGACY_AUTHORITY_EXCLUSION
+## DETERMINISTIC_REGRESSION
 
-CODE_PATH_PROVED: `_read_published_registry_root(legacy)` rejects the retirement record. `_migrate_registry_storage_offline` refuses retirement with `source=None` before selecting a payload source. Existing pinned-source retirement and old-format routing records block empty initialization without rewriting their bytes.
+- Dodano test oparty na rzeczywistym `run_service`, `RuntimeLeaseManager.bind_endpoint`, `threading.Event` i bezpośrednim `LiveStateClient`. Sprawdza odmowę sześciu operacji przed READY, zachowanie lease i fingerprint oraz działanie po READY i cleanup.
+- TEST_RESULT: test zatrzymał się przed `bind_endpoint`: `BackendSecretError('CryptProtectData failed with WinError 2')`. `bound.wait(timeout=10)` zwróciło `False`. Wymaganego dowodu runtime READY nie uzyskano. Nie zmieniano DPAPI.
 
-## RETIREMENT_ERROR_CONTRACT
+## REAL_RUNTIME_VERIFICATION
 
-CONTRACT_PROVED: invalid retirement files, including hardlink and reparse cases, surface as `RegistryMigrationError`; for those two cases the underlying `RegistryAdmissionError` remains the cause. The retirement publisher accepts `Path | None` and verifies the committed record.
-
-## INTERRUPTION_AND_RETRY
-
-CONTRACT_PROVED: failure before retirement leaves neither authority published. Failure after retirement but before destination routing leaves an unpublished generation; retry creates another generation and publishes that one. A published route blocks repeat initialization. Active shared admission on either lock blocks exclusive initialization. Tests check both locks remain held through inventory and both publication stages.
+- Wzmocniony test wymaga `authority_ready is True`, zakończenia konkretnego `service_pid`, oraz eventów READY i braku BOOTSTRAP_FAIL dla `service_instance_id`.
+- TEST_RESULT: `connect_or_start` zgłosił `RuntimeError: Canonical LIVE service process exited prematurely with code 1`; nie uzyskano klienta. Dokładna przyczyna tego osobnego procesu nie została uchwycona w tym przebiegu. Nie utożsamiam jej z błędem DPAPI z testu wątkowego bez tracebacku dziecka.
 
 ## TEST_RESULTS
 
-DIRECT_EVIDENCE: `.venv\\Scripts\\python.exe -m pytest -q tests/test_registry_storage_transition.py tests/test_registry_storage_migration.py tests/test_registry_storage_initialization.py tests/test_registry_migration.py tests/test_registry_migration_routing.py` → **96 passed in 11.18s**. `git diff --check` reported no whitespace errors.
+- `pytest -q tests/test_live_authority_bootstrap.py::test_runtime_rejects_requests_until_authority_ready tests/test_live_authority_bootstrap.py::test_verified_existing_rejects_unready_authority tests/test_live_authority_bootstrap.py::test_verified_existing_read_only_rejects_missing_binding_without_generation_write tests/test_live_state_ipc.py::test_real_service_process_starts_connects_and_stops` → **2 failed, 5 passed**. Pierwszy failure: DPAPI WinError 2 przed bind. Drugi: rzeczywisty proces LIVE exit code 1 przed attach.
+- Powtórzenie tylko kontraktów dostępnych bez startu usługi oraz istniejącego statusu in-memory: **6 passed**.
+- `git diff --check` dla czterech zmienionych plików: exit 0. Nie uruchomiono pełnych dwóch modułów testowych, ponieważ wymagany wstępny subset nie przeszedł.
 
 ## UNKNOWN
 
-No production storage was created or migrated. No LIVE runtime adoption was tested. The tests use isolated Windows directories and mocked system locations; they do not prove safety against a malicious concurrent replacement of filesystem ancestors, which the existing ancestor-chain checker explicitly does not guarantee.
+- Czy test bariery przechodzi po usunięciu środowiskowej odmowy DPAPI.
+- Czy proces potomny LIVE kończy się z tej samej przyczyny co test wątkowy.
+- Czy wszystkie testy `test_live_authority_bootstrap.py` i `test_live_state_ipc.py` przechodzą.
 
 ## FILES_CHANGED
 
-- `contextor/core/registry_storage_transition.py`
-- `contextor/core/registry_migration.py`
-- `tests/test_registry_storage_migration.py`
-- `tests/test_registry_storage_initialization.py`
+- `contextor/core/live_state/ipc.py`
+- `contextor/core/live_state/runtime.py`
+- `tests/test_live_authority_bootstrap.py`
+- `tests/test_live_state_ipc.py`
+- `walkthrough.md` — tylko raport; nie jest liczony jako diff produkcyjny/testowy.
 
 ## EXACT_DIFFS
 
-Full actual diffs follow. `walkthrough.md` is the report and is excluded from FILES_CHANGED.
+Poniższy pełny diff Git obejmuje aktualny working tree tych czterech plików. W plikach testowych zawiera także niezacommitowane zmiany istniejące przed I2E; zakres I2E opisują powyższe sekcje.
 
-diff --git a/contextor/core/registry_migration.py b/contextor/core/registry_migration.py
-index 9865662..2168ff0 100644
---- a/contextor/core/registry_migration.py
-+++ b/contextor/core/registry_migration.py
-@@ -33,6 +33,9 @@ from contextor.core.registry_storage_transition import (
-     registry_storage_transition_admission,
- )
- from contextor.core.repository_storage import (
-+    _configured_registry_root,
-+    _default_windows_registry_path,
-+    _legacy_installation_registry_path,
-     _registry_root_before_resolution,
- )
- from contextor.core.windows_private_directory import (
-@@ -157,14 +160,23 @@ def _migrate_registry_storage_offline(
-                     "Registry routing is already published"
-                 )
+```diff
+diff --git a/contextor/core/live_state/ipc.py b/contextor/core/live_state/ipc.py
+index 2185db1..7d2e0fa 100644
+--- a/contextor/core/live_state/ipc.py
++++ b/contextor/core/live_state/ipc.py
+@@ -814,6 +814,7 @@ class CanonicalLiveServer:
+         mutation_guard: Callable[[Mapping[str, Any], threading.Event], Any] | None = None,
+         recovery_verification_guard: Callable[[], Any] | None = None,
+         repository_identity_reader: Callable[[], Any] | None = None,
++        authority_ready_reader: Callable[[], bool] | None = None,
+     ):
+         if revision is not None and (
+             isinstance(revision, bool)
+@@ -867,6 +868,7 @@ class CanonicalLiveServer:
+         self._mutation_guard = mutation_guard
+         self._recovery_verification_guard = recovery_verification_guard
+         self._repository_identity_reader = repository_identity_reader
++        self._authority_ready_reader = authority_ready_reader
+         self._recovery_verification_context = None
+         self._pending_recovery_certificate: dict[str, Any] | None = None
+         self._recovery_certificate_deadline: float | None = None
+@@ -2333,6 +2335,10 @@ class CanonicalLiveServer:
+                 "seq": committed_seq,
+             }
  
--            retired_source = _read_legacy_retirement(
-+            retirement = _read_legacy_retirement(
-                 legacy
-             )
++    def _authority_is_ready(self) -> bool:
++        reader = self._authority_ready_reader
++        return reader is None or reader() is True
++
+     def _dispatch(self, request: Any) -> dict[str, Any]:
+         if not isinstance(request, dict) or not isinstance(request.get("operation"), str):
+             return {"status": "error", "error": "invalid_request"}
+@@ -2348,6 +2354,10 @@ class CanonicalLiveServer:
+             self._expire_recovery_certificate()
+             return {"status": "ok"}
  
-+            if (
-+                retirement is not None
-+                and retirement.source is None
-+            ):
-+                raise RegistryMigrationError(
-+                    "Empty storage initialization is pending; "
-+                    "legacy payload migration is not authorized"
-+                )
++        authority_ready = self._authority_is_ready()
++        if not authority_ready and operation != "authority_status":
++            return {"status": "error", "error": "authority_not_ready"}
 +
-             source = _assert_plain_directory_path(
-                 _registry_root_before_resolution()
--                if retired_source is None
--                else retired_source
-+                if retirement is None
-+                else retirement.source
-             )
- 
-             _assert_disjoint_roots(source, legacy)
-@@ -207,6 +219,106 @@ def _migrate_registry_storage_offline(
-             ) from exc
- 
- 
-+def _assert_no_legacy_registry_payload() -> None:
-+    """Reject ambiguous or existing legacy storage."""
-+    if _configured_registry_root() is not None:
-+        raise RegistryMigrationError(
-+            "Registry override prevents empty storage initialization"
-+        )
-+
-+    for candidate in (
-+        _default_windows_registry_path(),
-+        _legacy_installation_registry_path(),
-+    ):
-+        try:
-+            candidate.lstat()
-+        except FileNotFoundError:
-+            continue
-+
-+        raise RegistryMigrationError(
-+            f"Legacy registry exists: {candidate}; "
-+            "explicit migration is required"
-+        )
-+
-+
-+def _initialize_empty_registry_storage(
-+    *,
-+    confirm_no_legacy_payload: bool = False,
-+) -> Path:
-+    """Publish a new empty registry under exclusive admission."""
-+    if os.name != "nt":
-+        raise RegistryMigrationError(
-+            "Private registry initialization requires Windows"
-+        )
-+
-+    if confirm_no_legacy_payload is not True:
-+        raise RegistryMigrationError(
-+            "Explicit empty registry initialization is required"
-+        )
-+
-+    try:
-+        _assert_no_legacy_registry_payload()
-+
-+        with registry_storage_transition_admission(
-+            initialize_empty=True,
-+        ) as (legacy, directory):
-+
-+            if _read_published_registry_root(directory) is not None:
-+                raise RegistryMigrationError(
-+                    "Registry routing is already published"
-+                )
-+
-+            retirement = _read_legacy_retirement(legacy)
-+
-+            if (
-+                retirement is not None
-+                and retirement.source is not None
-+            ):
-+                raise RegistryMigrationError(
-+                    "Legacy payload migration is pending"
-+                )
-+
-+            _assert_no_legacy_registry_payload()
-+
-+            generation = _new_registry_generation_name()
-+
-+            destination = provision_private_registry_root(
-+                directory / generation
-+            )
-+
-+            inventory = inspect_registry_root_for_migration(
-+                destination
-+            )
-+
-+            if inventory.repositories:
-+                raise RegistryMigrationError(
-+                    "New registry generation is not empty"
-+                )
-+
-+            _publish_legacy_retirement(
-+                legacy,
-+                None,
-+            )
-+
-+            return _publish_registry_root(
-+                directory,
-+                generation,
-+            )
-+
-+    except RegistryMigrationError:
-+        raise
-+
-+    except (
-+        OSError,
-+        ValueError,
-+        TypeError,
-+        PrivateDirectoryError,
-+    ) as exc:
-+        raise RegistryMigrationError(
-+            "Cannot initialize empty registry storage"
-+        ) from exc
-+
-+
- __all__ = [
-     "migrate_registry_offline",
- ]
-diff --git a/contextor/core/registry_storage_transition.py b/contextor/core/registry_storage_transition.py
-index 9f69c97..0c35deb 100644
---- a/contextor/core/registry_storage_transition.py
-+++ b/contextor/core/registry_storage_transition.py
-@@ -5,10 +5,12 @@ from __future__ import annotations
- import os
- import json
- from contextlib import contextmanager
-+from dataclasses import dataclass
- from pathlib import Path
- from typing import Iterator
- 
- from contextor.core.registry_admission import (
-+    ADMISSION_LOCK_NAME,
-     RegistryAdmissionError,
-     _registry_admission_at,
-     _validate_lock_file,
-@@ -49,21 +51,57 @@ REGISTRY_STORAGE_DIRECTORY_NAME = "registry"
- RETIREMENT_SCHEMA_VERSION = 1
- 
- 
--def _legacy_coordination_directory() -> Path:
--    """Locate existing legacy coordination without adopting storage."""
-+@dataclass(frozen=True)
-+class _LegacyRetirement:
-+    source: Path | None
-+
-+
-+def _legacy_coordination_directory(
-+    *,
-+    allow_creation: bool = False,
-+) -> Path:
-+    """Locate legacy coordination without adopting its payload."""
-     profile = _assert_storage_ancestor_chain(
-         current_windows_user_profile()
-     )
- 
--    directory = _assert_plain_directory_path(
--        profile / ADMISSION_DIRECTORY_NAME
--    )
-+    directory = profile / ADMISSION_DIRECTORY_NAME
-+
-+    if allow_creation:
-+        try:
-+            directory.lstat()
-+        except FileNotFoundError:
-+            directory = ensure_private_directory(
-+                profile,
-+                ADMISSION_DIRECTORY_NAME,
-+                allow_system_owner=True,
-+            )
-+
-+    directory = _assert_plain_directory_path(directory)
- 
-     _assert_trusted_parent_acl(directory)
- 
-     return directory
- 
- 
-+def _ensure_legacy_coordination_lock(
-+    directory: Path,
-+) -> None:
-+    """Create an absent coordination lock without replacing it."""
-+    path = directory / ADMISSION_LOCK_NAME
-+
-+    try:
-+        path.lstat()
-+    except FileNotFoundError:
-+        try:
-+            with path.open("xb"):
-+                pass
-+        except FileExistsError:
-+            pass
-+
-+    _validate_legacy_coordination_lock(path)
-+
-+
- def _validate_legacy_coordination_lock(path: Path) -> None:
-     """Require an existing plain lock protected against mutation."""
+         # Desktop authority callbacks cross the RuntimeLease/observability
+         # boundary and may synchronously emit back into record_authority_event.
+         # Dispatch them outside the server state lock.
+@@ -2711,6 +2721,7 @@ class CanonicalLiveServer:
+                     return {"status": "error", "error": "authority_identity_unavailable"}
+                 return {
+                     "status": "ok",
++                    "authority_ready": authority_ready,
+                     "protocol_version": LIVE_PROTOCOL_VERSION,
+                     "revision": self._revision,
+                     "repo_id": self._authority_identity.get("repo_id"),
+diff --git a/contextor/core/live_state/runtime.py b/contextor/core/live_state/runtime.py
+index be41bbf..4bf4982 100644
+--- a/contextor/core/live_state/runtime.py
++++ b/contextor/core/live_state/runtime.py
+@@ -651,6 +651,9 @@ def _verified_existing_client(
+     if not _status_matches_endpoint(status, endpoint):
+         reject("AUTHORITY_STATUS_MISMATCH", endpoint, pid_alive=True)
+         return None
++    if status.get("authority_ready") is not True:
++        reject("AUTHORITY_NOT_READY", endpoint, pid_alive=True)
++        return None
      try:
-@@ -80,14 +118,19 @@ def _validate_legacy_coordination_lock(path: Path) -> None:
+         lease = manager.read_live_lease()
+         record = manager.read_generation()
+@@ -1466,6 +1469,15 @@ def run_service(
+     authority_emitter = None
+     ownership_resolved = False
  
- def _validate_retirement_file(path: Path) -> None:
-     """Check integrity of a legacy coordination record."""
--    path.lstat()
--    _validate_lock_file(path)
--    _assert_filesystem_object_acl(path)
-+    try:
-+        path.lstat()
-+        _validate_lock_file(path)
-+        _assert_filesystem_object_acl(path)
-+    except RegistryAdmissionError as exc:
-+        raise RegistryMigrationError(
-+            "Invalid legacy retirement file"
-+        ) from exc
- 
- 
- def _read_legacy_retirement(
-     directory: Path,
--) -> Path | None:
-+) -> _LegacyRetirement | None:
-     """Read the pinned migration source from a retirement record."""
-     path = directory / ROUTING_FILE_NAME
- 
-@@ -114,14 +157,22 @@ def _read_legacy_retirement(
-             or record["schema_version"]
-             != RETIREMENT_SCHEMA_VERSION
-             or record["state"] != "retired"
--            or not isinstance(record["source"], str)
--            or not record["source"]
-+            or (
-+                record["source"] is not None
-+                and (
-+                    not isinstance(record["source"], str)
-+                    or not record["source"]
-+                )
++    def _authority_is_ready() -> bool:
++        with service_state_lock:
++            return (
++                service_ready_committed
++                and not service_terminated.is_set()
++                and server is not None
++                and not server._stop.is_set()
 +            )
-         ):
-             raise RegistryMigrationError(
-                 "Unsupported legacy routing record; "
-                 "storage transition cannot continue"
-             )
- 
-+        if record["source"] is None:
-+            return _LegacyRetirement(source=None)
 +
-         source = Path(record["source"])
+     def _raise_if_service_terminated(stage: str) -> None:
+         with service_state_lock:
+             failure = service_failure[0] if service_failure else None
+@@ -1699,6 +1711,7 @@ def run_service(
+             recovery_verification_guard=_repository_recovery_verification_guard(root),
+             repository_identity_reader=lambda: read_repository_identity(root),
+             authority_identity=authority_identity,
++            authority_ready_reader=_authority_is_ready,
+             desktop_claim=desktop_claim,
+             desktop_claim_reader=lambda: manager.read_desktop_claim(lease),
+             desktop_claim_acquirer=lambda desktop_id, desktop_pid, desktop_start: manager.claim_desktop(
+diff --git a/tests/test_live_authority_bootstrap.py b/tests/test_live_authority_bootstrap.py
+index 887bffc..1bd7964 100644
+--- a/tests/test_live_authority_bootstrap.py
++++ b/tests/test_live_authority_bootstrap.py
+@@ -13,6 +13,7 @@ from contextor.core.live_state import (
+     CanonicalLiveServer,
+     EndpointSchemaError,
+     LiveEndpoint,
++    LiveStateClient,
+     SecondDesktopActive,
+     connect,
+     connect_or_start,
+@@ -35,6 +36,9 @@ from contextor.core.repository_identity import read_repository_identity
+ from contextor.core.reporting_engine.persistent_registry import PersistentIdentityRegistry
  
-         if (
-@@ -132,7 +183,7 @@ def _read_legacy_retirement(
-                 "Invalid retirement source path"
-             )
  
--        return source
-+        return _LegacyRetirement(source=source)
++pytestmark = pytest.mark.usefixtures("isolate_live_child_registry")
++
++
+ def test_connect_preserves_default_reconciliation_and_forwards_strict_opt_out(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ):
+@@ -84,7 +88,7 @@ def test_verified_existing_read_only_rejects_missing_binding_without_generation_
+         def __init__(self, endpoint, **kwargs):
+             self.endpoint = endpoint
+         def authority_status(self):
+-            return {"status": "ok"}
++            return {"status": "ok", "authority_ready": True}
+         def ping(self):
+             return {"status": "ok", "revision": 4}
+     monkeypatch.setattr(runtime_module, "_read_endpoint", lambda *a, **k: endpoint)
+@@ -121,6 +125,50 @@ def test_verified_existing_read_only_rejects_missing_binding_without_generation_
+     assert not generation_file.exists()
  
-     except RegistryMigrationError:
-         raise
-@@ -149,18 +200,18 @@ def _read_legacy_retirement(
  
- def _publish_legacy_retirement(
-     directory: Path,
--    source: Path,
-+    source: Path | None,
- ) -> None:
--    """Retire the old authority without replacing existing routing.
-+    """Retire the old authority under both exclusive locks."""
-+    if source is not None:
-+        source = _assert_plain_directory_path(source)
- 
--    Requires exclusive admission in both storage locations.
--    """
--    source = _assert_plain_directory_path(source)
-+    expected = _LegacyRetirement(source=source)
- 
-     existing = _read_legacy_retirement(directory)
- 
-     if existing is not None:
--        if existing != source:
-+        if existing != expected:
-             raise RegistryMigrationError(
-                 "Retirement source conflicts with migration source"
-             )
-@@ -171,12 +222,16 @@ def _publish_legacy_retirement(
-         {
-             "schema_version": RETIREMENT_SCHEMA_VERSION,
-             "state": "retired",
--            "source": str(source),
-+            "source": (
-+                str(source)
-+                if source is not None
-+                else None
-+            ),
-         },
-         validator=_validate_retirement_file,
-     )
- 
--    if _read_legacy_retirement(directory) != source:
-+    if _read_legacy_retirement(directory) != expected:
-         raise RegistryMigrationError(
-             "Legacy retirement publication verification failed"
-         )
-@@ -192,6 +247,8 @@ def provision_registry_storage_directory() -> Path:
- 
- @contextmanager
- def registry_storage_transition_admission(
-+    *,
-+    initialize_empty: bool = False,
- ) -> Iterator[tuple[Path, Path]]:
-     """Hold both exclusive locks during a storage transition.
- 
-@@ -203,7 +260,12 @@ def registry_storage_transition_admission(
-             "Registry storage transition requires Windows"
-         )
- 
--    legacy = _legacy_coordination_directory()
-+    legacy = _legacy_coordination_directory(
-+        allow_creation=initialize_empty,
++@pytest.mark.parametrize("readiness", [False, None, 1, "true"])
++def test_verified_existing_rejects_unready_authority(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readiness
++) -> None:
++    endpoint = SimpleNamespace(
++        service_instance_id="service", lease_generation=3, pid=123,
++        process_start_identity="start", owner_pid=None, owner_token=None,
++        fingerprint=lambda: "fingerprint",
 +    )
++    lease = SimpleNamespace(
++        service_instance_id="service", lease_generation=3, service_pid=123,
++        process_start_identity="start", endpoint_fingerprint="fingerprint",
++    )
++    record = SimpleNamespace(
++        status="active", endpoint_fingerprint="fingerprint",
++        last_service_instance_id="service", last_lease_generation=3,
++    )
++    class Manager:
++        def read_live_lease(self):
++            return lease
++        def read_generation(self):
++            return record
++    class Client:
++        def __init__(self, endpoint, **kwargs):
++            pass
++        def authority_status(self):
++            status = {"status": "ok"}
++            if readiness is not None:
++                status["authority_ready"] = readiness
++            return status
++    events = []
++    monkeypatch.setattr(runtime_module, "_read_endpoint", lambda *a, **k: endpoint)
++    monkeypatch.setattr(runtime_module, "_endpoint_matches_domain", lambda *a: True)
++    monkeypatch.setattr(runtime_module, "_process_identity", lambda _: ("image", "start", True))
++    monkeypatch.setattr(runtime_module, "_status_matches_endpoint", lambda *a: True)
++    monkeypatch.setattr(runtime_module, "_safe_trace_event", lambda *a, **k: events.append((a, k)))
++    monkeypatch.setattr(runtime_module, "LiveStateClient", Client)
++    assert runtime_module._verified_existing_client(
++        tmp_path, object(), object(), Manager(),
++        reconcile_missing_endpoint_binding=False,
++    ) is None
++    assert any(fields.get("reason_code") == "AUTHORITY_NOT_READY" for _, fields in events)
 +
-+    if initialize_empty:
-+        _ensure_legacy_coordination_lock(legacy)
++
+ def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "repo") -> Path:
+     repo = tmp_path / name
+     repo.mkdir()
+@@ -152,6 +200,93 @@ def _authority_event_types(logs_root: Path) -> list[str]:
+     return records
  
-     with _registry_admission_at(
-         legacy,
-diff --git a/tests/test_registry_storage_migration.py b/tests/test_registry_storage_migration.py
-index e50cbe9..8ceab3c 100644
---- a/tests/test_registry_storage_migration.py
-+++ b/tests/test_registry_storage_migration.py
-@@ -116,7 +116,7 @@ def test_migration_preserves_identifiers_bytes_and_source(domain):
-         inspect_registry_root_for_migration(source),
-         inspect_registry_root_for_migration(destination),
-     )
--    assert transition._read_legacy_retirement(legacy) == source
-+    assert transition._read_legacy_retirement(legacy).source == source
-     assert routing._read_published_registry_root(coordination) == destination
-     assert destination.parent.parent == coordination
  
-@@ -125,7 +125,7 @@ def test_legacy_reader_rejects_valid_retirement_with_canonical_acl(domain):
-     source, legacy, _ = domain
-     with transition.registry_storage_transition_admission():
-         transition._publish_legacy_retirement(legacy, source)
--    assert transition._read_legacy_retirement(legacy) == source
-+    assert transition._read_legacy_retirement(legacy).source == source
-     with pytest.raises(RegistryMigrationError):
-         routing._read_published_registry_root(legacy)
++def test_runtime_rejects_requests_until_authority_ready(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    repo = _repo(tmp_path, monkeypatch)
++    bound = threading.Event()
++    release = threading.Event()
++    original_bind = RuntimeLeaseManager.bind_endpoint
++    errors: list[BaseException] = []
++
++    def blocked_bind(self, lease, fingerprint):
++        result = original_bind(self, lease, fingerprint)
++        bound.set()
++        if not release.wait(timeout=10):
++            raise TimeoutError("test did not release endpoint bind")
++        return result
++
++    monkeypatch.setattr(RuntimeLeaseManager, "bind_endpoint", blocked_bind)
++    before_events = _authority_event_types(runtime_logs_dir())
++
++    def run() -> None:
++        try:
++            runtime_module.run_service(repo)
++        except BaseException as exc:
++            errors.append(exc)
++
++    thread = threading.Thread(target=run, daemon=True)
++    thread.start()
++    client = None
++    try:
++        assert bound.wait(timeout=10), repr(errors)
++        endpoint = runtime_module._read_endpoint(repo, strict=True)
++        assert endpoint is not None
++        fingerprint = endpoint.fingerprint()
++        client = LiveStateClient(endpoint)
++        status = client.authority_status()
++        assert status["status"] == "ok"
++        assert status["authority_ready"] is False
++        assert connect(repo) is None
++        for operation, payload in (
++            ("ping", {}), ("snapshot", {}),
++            ("canonical_query", {}), ("submit_update_file", {}),
++            ("claim_desktop", {}), ("shutdown", {}),
++        ):
++            assert client.request(operation, **payload) == {
++                "status": "error", "error": "authority_not_ready",
++            }
++        identity = read_repository_identity(repo)
++        assert identity is not None
++        domain = RuntimeDomain.from_identity(identity, mode="production")
++        manager = RuntimeLeaseManager(domain)
++        lease = manager.read_live_lease()
++        assert lease is not None
++        assert manager.read_generation().status == "active"
++        assert AuthorityLivenessVerifier(domain).verify(lease).status is LivenessStatus.LIVE
++        assert runtime_module._read_endpoint(repo, strict=True).fingerprint() == fingerprint
++
++        release.set()
++        deadline = time.monotonic() + 10
++        attached = None
++        while time.monotonic() < deadline:
++            attached = connect(repo)
++            if attached is not None:
++                break
++            threading.Event().wait(0.01)
++        assert attached is not None
++        assert attached.authority_status()["authority_ready"] is True
++        assert attached.ping()["status"] == "ok"
++        assert attached.request("snapshot")["status"] == "ok"
++        assert attached.request("shutdown")["status"] == "ok"
++        thread.join(timeout=10)
++        assert not thread.is_alive()
++        assert errors == []
++        new_events = _authority_event_types(runtime_logs_dir())[len(before_events):]
++        assert new_events.count("RUNTIME_AUTHORITY_READY") == 1
++        assert "RUNTIME_AUTHORITY_BOOTSTRAP_FAIL" not in new_events
++        assert manager.read_live_lease() is None
++        assert not endpoint_file(repo).exists()
++    finally:
++        release.set()
++        if client is not None:
++            try:
++                client.request("shutdown", timeout=1)
++            except Exception:
++                pass
++        thread.join(timeout=10)
++
++
+ def test_bootstrap_publishes_exact_lease_endpoint_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+     repo = _repo(tmp_path, monkeypatch)
+     client = connect_or_start(
+diff --git a/tests/test_live_state_ipc.py b/tests/test_live_state_ipc.py
+index 3bb59e0..c6aa7bb 100644
+--- a/tests/test_live_state_ipc.py
++++ b/tests/test_live_state_ipc.py
+@@ -28,6 +28,7 @@ from contextor.core.analysis.state_manager import (
+ )
+ from contextor.core.paths import repo_cache_dir
+ from contextor.core.domain.validation import ValidationError
++from tests.registry_process_isolation import isolated_python_command
  
-@@ -197,7 +197,7 @@ def test_routing_failure_after_retirement_retries_new_generation(
-     coordination = _coordination(private_root)
-     abandoned = _generation_names(coordination)
-     assert len(abandoned) == 1
--    assert transition._read_legacy_retirement(legacy) == source
-+    assert transition._read_legacy_retirement(legacy).source == source
-     assert not _record(coordination).exists()
-     with pytest.raises(RegistryMigrationError):
-         routing._read_published_registry_root(legacy)
-@@ -220,7 +220,7 @@ def test_retirement_pins_source_despite_changed_override(
-     monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(alternate))
-     destination = _migrate()
-     assert _snapshot(destination) == _snapshot(source)
--    assert transition._read_legacy_retirement(legacy) == source
-+    assert transition._read_legacy_retirement(legacy).source == source
-     assert routing._read_published_registry_root(
-         _coordination(private_root)
-     ) == destination
-@@ -318,13 +318,10 @@ def test_invalid_retirement_fails_before_new_authority(
-             str(path), security.DACL_SECURITY_INFORMATION, descriptor
-         )
  
--    expected_error = (
--        RegistryAdmissionError
--        if invalid in ("hardlink", "reparse")
--        else RegistryMigrationError
+ def _poll_until_reconciled(watcher, expected, timeout=10.0):
+@@ -2397,7 +2398,11 @@ def test_desktop_watcher_reports_syntax_location(tmp_path):
+         thread.join(timeout=2)
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_real_service_process_starts_connects_and_stops(tmp_path, monkeypatch):
++    from contextor.core.paths import runtime_logs_dir
++    from contextor.core.live_state import runtime as runtime_module
++
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+     repo.mkdir()
+@@ -2407,13 +2412,30 @@ def test_real_service_process_starts_connects_and_stops(tmp_path, monkeypatch):
+ 
+     client = connect_or_start(repo)
+     endpoint = endpoint_file(repo)
++    service_pid = client.service_pid
++    service_instance_id = client.endpoint.service_instance_id
+     try:
++        assert client.authority_status()["authority_ready"] is True
+         assert client.ping()["status"] == "ok"
+         assert endpoint.is_file()
+     finally:
+         client.request("shutdown")
++    deadline = time.monotonic() + 10
++    while runtime_module._is_pid_alive(service_pid) and time.monotonic() < deadline:
++        threading.Event().wait(0.01)
++    assert not runtime_module._is_pid_alive(service_pid)
++    event_types = []
++    for path in runtime_logs_dir().glob("contextor_runtime_*.jsonl"):
++        for line in path.read_text(encoding="utf-8").splitlines():
++            record = json.loads(line)
++            if (record.get("_type") == "authority_event"
++                    and record.get("service_instance_id") == service_instance_id):
++                event_types.append(record["event_type"])
++    assert event_types.count("RUNTIME_AUTHORITY_READY") == 1
++    assert "RUNTIME_AUTHORITY_BOOTSTRAP_FAIL" not in event_types
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_real_process_busy_update_does_not_spawn_second_live_owner(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2438,6 +2460,7 @@ def test_real_process_busy_update_does_not_spawn_second_live_owner(tmp_path, mon
+         assert not endpoint.exists()
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_test_live_runtime_isolation_preserves_existing_live_service(
+     tmp_path, monkeypatch
+ ):
+@@ -2492,6 +2515,7 @@ def test_test_live_runtime_isolation_preserves_existing_live_service(
+         assert not endpoint_a.exists()
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_connect_or_start_ownership_when_spawning_new(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2513,6 +2537,7 @@ def test_connect_or_start_ownership_when_spawning_new(tmp_path, monkeypatch):
+         client.request("shutdown")
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_owner_pid_match_without_owner_token_is_not_owner(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2596,6 +2621,7 @@ def test_legacy_endpoint_is_rejected_before_post_spawn_attach(tmp_path, monkeypa
+         thread.join(timeout=2)
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_connect_or_start_ownership_when_reconnecting_existing(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2615,6 +2641,7 @@ def test_connect_or_start_ownership_when_reconnecting_existing(tmp_path, monkeyp
+         first_client.request("shutdown")
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_connect_or_start_replaces_proven_orphan_with_dead_owner(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2628,7 +2655,9 @@ def test_connect_or_start_replaces_proven_orphan_with_dead_owner(tmp_path, monke
+     import sys
+     env = dict(os.environ)
+     proc = subprocess.Popen(
+-        [sys.executable, "-m", "contextor.core.live_state.runtime", "--repo", str(repo), "--owner-pid", "99999999"],
++        isolated_python_command(
++            [sys.executable, "-m", "contextor.core.live_state.runtime", "--repo", str(repo), "--owner-pid", "99999999"]
++        ),
+         cwd=str(repo),
+         env=env,
+         stdin=subprocess.DEVNULL,
+@@ -2788,6 +2817,7 @@ def test_terminate_pid_tree_kills_process_and_children(tmp_path):
+             pass
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_endpoint_cleanup_does_not_delete_newer_pid_endpoint(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2818,6 +2848,7 @@ def test_endpoint_cleanup_does_not_delete_newer_pid_endpoint(tmp_path, monkeypat
+             pass
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_owner_token_is_metadata_only_for_protocol_clients(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2850,6 +2881,7 @@ def test_owner_token_is_metadata_only_for_protocol_clients(tmp_path, monkeypatch
+         client_a.request("shutdown")
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_owner_pid_reuse_or_mismatched_token_does_not_grant_ownership(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2872,6 +2904,7 @@ def test_owner_pid_reuse_or_mismatched_token_does_not_grant_ownership(tmp_path,
+         client.request("shutdown")
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_concurrent_connect_or_start_creates_single_service(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -2915,33 +2948,116 @@ def test_watchdog_terminates_runtime_when_owner_process_dies(tmp_path, monkeypat
+ 
+     from contextor.core.live_state.runtime import _is_pid_alive, connect
+ 
+-    # Spawn a short-lived parent process that starts the live runtime with its own PID
+-    script = (
+-        "import sys, os, time, subprocess; "
+-        f"repo = {repr(str(repo))}; "
+-        f"cache = {repr(str(cache))}; "
+-        "os.environ['CONTEXTOR_CACHE_DIR'] = cache; "
+-        "cmd = [sys.executable, '-m', 'contextor.core.live_state.runtime', '--repo', repo, '--owner-pid', str(os.getpid())]; "
+-        "proc = subprocess.Popen(cmd, cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+-        "time.sleep(1.0); "
+-        "sys.exit(0)"
 -    )
--    with pytest.raises(expected_error):
-+    with pytest.raises(RegistryMigrationError) as error:
-         _migrate()
-+    if invalid in ("hardlink", "reparse"):
-+        assert isinstance(error.value.__cause__, RegistryAdmissionError)
-     assert not _record(_coordination(private_root)).exists()
-     assert _generation_names(_coordination(private_root)) == set()
- 
-diff --git a/tests/test_registry_storage_initialization.py b/tests/test_registry_storage_initialization.py
-new file mode 100644
-index 0000000..17f78ab
---- /dev/null
-+++ b/tests/test_registry_storage_initialization.py
-@@ -0,0 +1,241 @@
-+"""Empty private registry initialization in an isolated Windows domain."""
+-    parent = subprocess.Popen([sys.executable, "-c", script])
+-    parent.wait(timeout=5)
+-    assert not _is_pid_alive(parent.pid)
+-
+-    # Watchdog inside runtime.py should detect owner parent is dead and terminate itself within bounded time
+-    deadline = time.monotonic() + 5.0
+-    terminated = False
+-    while time.monotonic() < deadline:
+-        if connect(repo) is None:
+-            terminated = True
+-            break
+-        time.sleep(0.1)
++    import subprocess
++    import sys
 +
-+import json
++    ready = tmp_path / "watchdog-ready"
++    release = tmp_path / "watchdog-release"
++
++    script = f"""
 +import os
-+
-+import pytest
-+
-+from contextor.core import registry_migration as migration
-+from contextor.core import registry_migration_routing as routing
-+from contextor.core import registry_storage_transition as transition
-+from contextor.core import windows_private_storage as storage
-+from contextor.core.registry_admission import (
-+    ADMISSION_LOCK_NAME,
-+    RegistryAdmissionUnavailableError,
-+)
-+from contextor.core.registry_admission_directory import ADMISSION_DIRECTORY_NAME
-+from contextor.core.registry_migration_inventory import RegistryMigrationError
-+from contextor.core.registry_root_inventory import inspect_registry_root_for_migration
-+from contextor.core.shared_exclusive_lock import (
-+    LockMode,
-+    LockUnavailableError,
-+    acquire_file_lock,
-+)
-+from contextor.core.windows_private_directory import (
-+    _current_token_user_sid,
-+    _private_directory_sddl,
-+    validate_private_directory,
++import time
++from pathlib import Path
++from contextor.core.live_state.runtime import connect_or_start
++from tests.registry_process_isolation import (
++    install_live_child_registry_isolation,
 +)
 +
++install_live_child_registry_isolation()
 +
-+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows storage")
++repo = Path({str(repo)!r})
++ready = Path({str(ready)!r})
++release = Path({str(release)!r})
 +
++client = connect_or_start(
++    repo,
++    owner_pid=os.getpid(),
++)
 +
-+@pytest.fixture
-+def domain(tmp_path, monkeypatch):
-+    import win32security as security
++assert client.ping().get("status") == "ok"
 +
-+    descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-+        _private_directory_sddl(_current_token_user_sid()),
-+        security.SDDL_REVISION_1,
-+    )
-+    security.SetFileSecurity(
-+        str(tmp_path), security.DACL_SECURITY_INFORMATION, descriptor
-+    )
-+    monkeypatch.setattr(transition, "current_windows_user_profile", lambda: tmp_path)
-+    monkeypatch.setattr(storage, "windows_application_data_directory", lambda: tmp_path)
-+    monkeypatch.setattr(storage, "_assert_existing_ancestor_acl", lambda _: None)
-+    monkeypatch.setattr(migration, "_default_windows_registry_path", lambda: tmp_path / "default-registry")
-+    monkeypatch.setattr(migration, "_legacy_installation_registry_path", lambda: tmp_path / "installation-registry")
-+    monkeypatch.delenv("CONTEXTOR_REGISTRY_DIR", raising=False)
-+    return tmp_path
++ready.write_text(
++    str(client.service_pid),
++    encoding="ascii",
++)
 +
++deadline = time.monotonic() + 30.0
 +
-+def _initialize():
-+    return migration._initialize_empty_registry_storage(
-+        confirm_no_legacy_payload=True
-+    )
++while not release.exists():
++    if time.monotonic() >= deadline:
++        raise TimeoutError("Watchdog owner release missing")
++    time.sleep(0.05)
++"""
 +
-+
-+def _legacy(profile):
-+    return profile / ADMISSION_DIRECTORY_NAME
-+
-+
-+def _coordination(profile):
-+    return storage.private_storage_path() / transition.REGISTRY_STORAGE_DIRECTORY_NAME
-+
-+
-+def test_explicit_confirmation_precedes_all_effects(domain):
-+    with pytest.raises(RegistryMigrationError, match="Explicit"):
-+        migration._initialize_empty_registry_storage()
-+    assert not _legacy(domain).exists()
-+    assert not (domain / storage.APPLICATION_DIRECTORY_NAME).exists()
-+
-+
-+def test_fresh_empty_registry_creates_coordination_and_null_retirement(domain):
-+    destination = _initialize()
-+    legacy = _legacy(domain)
-+    coordination = _coordination(domain)
-+    assert validate_private_directory(legacy) == legacy
-+    assert (legacy / ADMISSION_LOCK_NAME).is_file()
-+    assert validate_private_directory(storage.private_storage_path()) == storage.private_storage_path()
-+    assert inspect_registry_root_for_migration(destination).repositories == ()
-+    assert transition._read_legacy_retirement(legacy).source is None
-+    assert json.loads((legacy / routing.ROUTING_FILE_NAME).read_text(encoding="utf-8"))["source"] is None
-+    assert routing._read_published_registry_root(coordination) == destination
-+    with pytest.raises(RegistryMigrationError):
-+        routing._read_published_registry_root(legacy)
-+    with pytest.raises(RegistryMigrationError, match="already published"):
-+        _initialize()
-+
-+
-+@pytest.mark.parametrize("candidate", ("default-registry", "installation-registry"))
-+def test_existing_legacy_location_blocks_without_side_effects(domain, candidate):
-+    (domain / candidate).mkdir()
-+    with pytest.raises(RegistryMigrationError, match="Legacy registry exists"):
-+        _initialize()
-+    assert not _legacy(domain).exists()
-+    assert not _coordination(domain).exists()
-+
-+
-+def test_configured_override_blocks_without_side_effects(domain, monkeypatch):
-+    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(domain / "override"))
-+    with pytest.raises(RegistryMigrationError, match="override"):
-+        _initialize()
-+    assert not _legacy(domain).exists()
-+
-+
-+def test_existing_pinned_retirement_blocks_without_rewriting(domain):
-+    source = domain / "legacy-source"
-+    source.mkdir()
-+    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
-+        transition._publish_legacy_retirement(legacy, source)
-+    record = legacy / routing.ROUTING_FILE_NAME
-+    before = record.read_bytes()
-+    with pytest.raises(RegistryMigrationError, match="pending"):
-+        _initialize()
-+    assert record.read_bytes() == before
-+
-+
-+def test_old_routing_format_blocks_without_rewriting(domain):
-+    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
-+        record = legacy / routing.ROUTING_FILE_NAME
-+        record.write_text(json.dumps({
-+            "schema_version": routing.ROUTING_SCHEMA_VERSION,
-+            "generation": routing._new_registry_generation_name(),
-+        }), encoding="utf-8")
-+    before = record.read_bytes()
-+    with pytest.raises(RegistryMigrationError):
-+        _initialize()
-+    assert record.read_bytes() == before
-+
-+
-+def test_payload_migration_rejects_null_retirement(domain):
-+    _initialize()
-+    with pytest.raises(RegistryMigrationError, match="already published"):
-+        migration._migrate_registry_storage_offline(
-+            accept_unverified_legacy_payload=True
++    parent = subprocess.Popen(
++        isolated_python_command(
++            [sys.executable, "-c", script]
 +        )
-+    # A retirement-only state can occur after interrupted publication.
-+    (_coordination(domain) / routing.ROUTING_FILE_NAME).unlink()
-+    with pytest.raises(RegistryMigrationError, match="Empty storage initialization"):
-+        migration._migrate_registry_storage_offline(
-+            accept_unverified_legacy_payload=True
++    )
++
++    service_pid = None
++
++    try:
++        deadline = time.monotonic() + 15.0
++
++        while not ready.is_file():
++            assert parent.poll() is None, (
++                "Watchdog owner exited before runtime readiness"
++            )
++
++            if time.monotonic() >= deadline:
++                pytest.fail("Watchdog runtime readiness timeout")
++
++            time.sleep(0.05)
++
++        service_pid = int(
++            ready.read_text(encoding="ascii")
 +        )
 +
++        assert _is_pid_alive(service_pid)
 +
-+def test_legacy_shared_lock_blocks_initialization(domain):
-+    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
-+        pass
-+    with acquire_file_lock(legacy / ADMISSION_LOCK_NAME, LockMode.SHARED):
-+        with pytest.raises(RegistryAdmissionUnavailableError):
-+            _initialize()
-+    assert transition._read_legacy_retirement(legacy) is None
++        client = connect(repo)
 +
++        assert client is not None
++        assert client.service_pid == service_pid
++        assert client.ping().get("status") == "ok"
 +
-+def test_destination_shared_lock_blocks_initialization(domain):
-+    with transition.registry_storage_transition_admission(initialize_empty=True) as (_, directory):
-+        pass
-+    with acquire_file_lock(directory / ADMISSION_LOCK_NAME, LockMode.SHARED):
-+        with pytest.raises(RegistryAdmissionUnavailableError):
-+            _initialize()
-+    assert routing._read_published_registry_root(directory) is None
++        release.touch()
 +
++        assert parent.wait(timeout=5) == 0
++        assert not _is_pid_alive(parent.pid)
 +
-+def test_legacy_source_appearing_after_first_check_blocks(domain, monkeypatch):
-+    original = migration._assert_no_legacy_registry_payload
-+    checks = 0
++        deadline = time.monotonic() + 5.0
 +
-+    def check():
-+        nonlocal checks
-+        checks += 1
-+        if checks == 2:
-+            (domain / "default-registry").mkdir()
-+        return original()
++        while _is_pid_alive(service_pid):
++            if time.monotonic() >= deadline:
++                pytest.fail(
++                    "Runtime survived owner termination"
++                )
 +
-+    monkeypatch.setattr(migration, "_assert_no_legacy_registry_payload", check)
-+    with pytest.raises(RegistryMigrationError, match="Legacy registry exists"):
-+        _initialize()
-+    assert checks == 2
-+    assert transition._read_legacy_retirement(_legacy(domain)) is None
-+    assert routing._read_published_registry_root(_coordination(domain)) is None
++            time.sleep(0.1)
 +
++        assert connect(repo) is None
 +
-+def test_failure_after_retirement_retries_new_generation(domain, monkeypatch):
-+    original = migration._publish_registry_root
++    finally:
++        if parent.poll() is None:
++            parent.terminate()
++            parent.wait(timeout=5)
 +
-+    def fail(*_):
-+        raise RegistryMigrationError("publication interrupted")
-+
-+    monkeypatch.setattr(migration, "_publish_registry_root", fail)
-+    with pytest.raises(RegistryMigrationError, match="publication interrupted"):
-+        _initialize()
-+    directory = _coordination(domain)
-+    abandoned = {p.name for p in directory.iterdir() if routing._generation_name_is_valid(p.name)}
-+    assert len(abandoned) == 1
-+    assert transition._read_legacy_retirement(_legacy(domain)).source is None
-+    monkeypatch.setattr(migration, "_publish_registry_root", original)
-+    destination = _initialize()
-+    assert destination.parent.name not in abandoned
-+
-+
-+def test_failure_before_retirement_does_not_publish_authority(domain, monkeypatch):
-+    def fail(*_):
-+        raise RegistryMigrationError("inventory interrupted")
-+
-+    monkeypatch.setattr(migration, "inspect_registry_root_for_migration", fail)
-+    with pytest.raises(RegistryMigrationError, match="inventory interrupted"):
-+        _initialize()
-+    assert transition._read_legacy_retirement(_legacy(domain)) is None
-+    assert routing._read_published_registry_root(_coordination(domain)) is None
-+
-+
-+def test_both_locks_held_during_inventory_and_publication(domain, monkeypatch):
-+    stages = []
-+
-+    def check(stage):
-+        for directory in (_legacy(domain), _coordination(domain)):
-+            with pytest.raises(LockUnavailableError):
-+                with acquire_file_lock(directory / ADMISSION_LOCK_NAME, LockMode.SHARED):
-+                    pytest.fail("shared admission acquired during " + stage)
-+        stages.append(stage)
-+
-+    for symbol in (
-+        "inspect_registry_root_for_migration",
-+        "_publish_legacy_retirement",
-+        "_publish_registry_root",
-+    ):
-+        original = getattr(migration, symbol)
-+
-+        def guarded(*args, _original=original, _symbol=symbol, **kwargs):
-+            check(_symbol)
-+            return _original(*args, **kwargs)
-+
-+        monkeypatch.setattr(migration, symbol, guarded)
-+
-+    _initialize()
-+    assert stages == [
-+        "inspect_registry_root_for_migration",
-+        "_publish_legacy_retirement",
-+        "_publish_registry_root",
-+    ]
++        if (
++            service_pid is not None
++            and _is_pid_alive(service_pid)
++        ):
++            client = connect(repo)
+ 
+-    assert terminated is True
++            if (
++                client is not None
++                and client.service_pid == service_pid
++            ):
++                client.request("shutdown")
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_watchdog_keeps_runtime_alive_while_owner_lives(tmp_path, monkeypatch):
+     cache = tmp_path / "cache"
+     repo = tmp_path / "repo"
+@@ -3087,6 +3203,7 @@ def test_get_events_continuity_gap_detection_and_retention_contract():
+     assert len(r_neg["events"]) == 20
+ 
+ 
++@pytest.mark.usefixtures("isolate_live_child_registry")
+ def test_connect_or_start_slow_healthy_startup(tmp_path, monkeypatch):
+     """Regression: Slow healthy startup where endpoint appears after normal connection timeout
+     but within cold-start initialization budget.
+```

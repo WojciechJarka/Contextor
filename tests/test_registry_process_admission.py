@@ -28,14 +28,16 @@ def owner():
 
 
 @pytest.fixture
-def lifecycle(monkeypatch):
+def lifecycle(monkeypatch, tmp_path):
     events = []
+    directory = tmp_path / "admission"
+    root = tmp_path / "registry"
 
     @contextmanager
     def acquire():
         events.append("acquired")
         try:
-            yield
+            yield directory
         finally:
             events.append("released")
 
@@ -43,6 +45,16 @@ def lifecycle(monkeypatch):
         process_admission,
         "registry_runtime_admission",
         acquire,
+    )
+    monkeypatch.setattr(
+        process_admission,
+        "_read_authoritative_root",
+        lambda _: root,
+    )
+    monkeypatch.setattr(
+        process_admission,
+        "_verify_legacy_retirement",
+        lambda: None,
     )
 
     return events
@@ -136,6 +148,7 @@ def test_closed_owner_cannot_reacquire(
 def test_failed_acquisition_is_not_cached(
     owner,
     monkeypatch,
+    tmp_path,
 ):
     attempts = []
 
@@ -150,12 +163,22 @@ def test_failed_acquisition_is_not_cached(
         if len(attempts) == 1:
             raise error
 
-        yield
+        yield tmp_path
 
     monkeypatch.setattr(
         process_admission,
         "registry_runtime_admission",
         acquire,
+    )
+    monkeypatch.setattr(
+        process_admission,
+        "_read_authoritative_root",
+        lambda _: tmp_path / "registry",
+    )
+    monkeypatch.setattr(
+        process_admission,
+        "_verify_legacy_retirement",
+        lambda: None,
     )
 
     with pytest.raises(
@@ -287,8 +310,19 @@ def test_real_admission_retained_until_shutdown(
 
     monkeypatch.setattr(
         registry_admission,
-        "provision_registry_admission_directory",
+        "_registry_coordination_directory",
         lambda: directory,
+    )
+
+    monkeypatch.setattr(
+        process_admission,
+        "_read_authoritative_root",
+        lambda _: tmp_path / "registry",
+    )
+    monkeypatch.setattr(
+        process_admission,
+        "_verify_legacy_retirement",
+        lambda: None,
     )
 
     owner.ensure()

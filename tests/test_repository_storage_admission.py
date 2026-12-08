@@ -5,50 +5,23 @@ import pytest
 from contextor.core import repository_storage
 from contextor.core import repository_identity
 from contextor.core import registry_process_admission
+from contextor.core import registry_admission
+from contextor.core import registry_migration
 from contextor.core.registry_admission import (
     RegistryAdmissionUnavailableError,
 )
+from contextor.core.registry_migration_inventory import (
+    RegistryMigrationError,
+)
+from tests.test_registry_storage_authority import (
+    isolate_registry_process_admission,
+)
 
 
-@pytest.fixture(autouse=True)
-def isolate_registry_process_admission(
-    tmp_path,
-    monkeypatch,
-):
-    """Exercise admission with an isolated process owner."""
-
-    from contextor.core import registry_admission
-
-    directory = tmp_path / "isolated-provider-admission"
-    directory.mkdir()
-
-    monkeypatch.setattr(
-        registry_admission,
-        "provision_registry_admission_directory",
-        lambda: directory,
+def _initialize_registry():
+    return registry_migration.initialize_empty_registry_storage(
+        confirm_no_legacy_payload=True
     )
-
-    owner = (
-        registry_process_admission
-        ._ProcessRegistryAdmission()
-    )
-
-    monkeypatch.setattr(
-        registry_process_admission,
-        "_process_admission",
-        owner,
-    )
-
-    monkeypatch.setattr(
-        repository_storage,
-        "_published_registry_root",
-        lambda: None,
-    )
-
-    try:
-        yield
-    finally:
-        owner._close_at_exit()
 
 
 _WINDOWS_ONLY = pytest.mark.skipif(
@@ -67,10 +40,11 @@ def test_provider_acquires_before_resolution(
 
     def ensure():
         events.append("admission")
-
-    def resolve():
-        events.append("resolve")
         return expected
+
+    def configured():
+        events.append("configuration")
+        return None
 
     monkeypatch.setattr(
         registry_process_admission,
@@ -80,8 +54,8 @@ def test_provider_acquires_before_resolution(
 
     monkeypatch.setattr(
         repository_storage,
-        "_resolve_repository_registry_root",
-        resolve,
+        "_configured_registry_root",
+        configured,
     )
 
     assert (
@@ -91,7 +65,7 @@ def test_provider_acquires_before_resolution(
 
     assert events == [
         "admission",
-        "resolve",
+        "configuration",
     ]
 
 
@@ -119,7 +93,7 @@ def test_failed_admission_prevents_resolution(
 
     monkeypatch.setattr(
         repository_storage,
-        "_resolve_repository_registry_root",
+        "_configured_registry_root",
         unexpected_resolution,
     )
 
@@ -131,7 +105,7 @@ def test_failed_admission_prevents_resolution(
     assert exc_info.value is error
 
 
-def test_private_resolver_does_not_acquire_admission(
+def test_migration_source_resolution_does_not_acquire_admission(
     monkeypatch,
     tmp_path,
 ):
@@ -155,40 +129,59 @@ def test_private_resolver_does_not_acquire_admission(
 
     assert (
         repository_storage
-        ._resolve_repository_registry_root()
-        == expected.resolve()
+        ._registry_root_before_resolution()
+        == expected.absolute()
     )
 
     assert not expected.exists()
 
 
-def test_provider_preserves_dynamic_configuration(
+@_WINDOWS_ONLY
+def test_windows_provider_rejects_authority_switch(
     monkeypatch,
     tmp_path,
 ):
+    destination = _initialize_registry()
+
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(destination),
+    )
+
+    assert (
+        repository_storage.repository_registry_root()
+        == destination
+    )
+
+    other = tmp_path / "other-registry"
+    monkeypatch.setenv(
+        "CONTEXTOR_REGISTRY_DIR",
+        str(other),
+    )
+
+    with pytest.raises(
+        RegistryMigrationError,
+        match="override conflicts",
+    ):
+        repository_storage.repository_registry_root()
+
+    assert not other.exists()
+
+    monkeypatch.delenv("CONTEXTOR_REGISTRY_DIR")
+    assert (
+        repository_storage.repository_registry_root()
+        == destination
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Non-Windows resolver contract")
+def test_non_windows_provider_preserves_dynamic_configuration(monkeypatch, tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
-
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(first),
-    )
-
-    assert (
-        repository_storage.repository_registry_root()
-        == first.resolve()
-    )
-
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(second),
-    )
-
-    assert (
-        repository_storage.repository_registry_root()
-        == second.resolve()
-    )
-
+    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(first))
+    assert repository_storage.repository_registry_root() == first.resolve()
+    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(second))
+    assert repository_storage.repository_registry_root() == second.resolve()
     assert not first.exists()
     assert not second.exists()
 
@@ -202,12 +195,7 @@ def test_resolver_preserves_default_location(
     )
 
     if os.name == "nt":
-        expected = tmp_path / "private-registry"
-        monkeypatch.setattr(
-            repository_storage,
-            "_ensure_default_windows_registry_root",
-            lambda: expected,
-        )
+        expected = _initialize_registry()
     else:
         expected = (
             repository_storage
@@ -270,9 +258,10 @@ def test_existing_identity_lookup_uses_selected_root(
     first = tmp_path / "first"
     second = tmp_path / "second"
 
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(first),
+    monkeypatch.setattr(
+        repository_identity,
+        "_central_root",
+        lambda: first,
     )
 
     original_identity, original_directory = (
@@ -281,9 +270,10 @@ def test_existing_identity_lookup_uses_selected_root(
         )
     )
 
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(second),
+    monkeypatch.setattr(
+        repository_identity,
+        "_central_root",
+        lambda: second,
     )
 
     other_identity, other_directory = (
@@ -324,42 +314,15 @@ def test_existing_identity_lookup_uses_selected_root(
 
 @_WINDOWS_ONLY
 def test_real_process_owner_protects_provider(
-    monkeypatch,
-    tmp_path,
+    isolate_registry_process_admission,
 ):
-    from contextor.core import registry_admission
-
-    admission_directory = tmp_path / "admission"
-    admission_directory.mkdir()
-
-    registry_directory = tmp_path / "registry"
-
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(registry_directory),
-    )
-
-    monkeypatch.setattr(
-        registry_admission,
-        "provision_registry_admission_directory",
-        lambda: admission_directory,
-    )
-
-    owner = (
-        registry_process_admission
-        ._ProcessRegistryAdmission()
-    )
-
-    monkeypatch.setattr(
-        registry_process_admission,
-        "ensure_process_registry_admission",
-        owner.ensure,
-    )
+    _, owner = isolate_registry_process_admission
+    registry_directory = _initialize_registry()
 
     try:
         assert (
             repository_storage.repository_registry_root()
-            == registry_directory.resolve()
+            == registry_directory
         )
 
         with pytest.raises(
@@ -372,10 +335,11 @@ def test_real_process_owner_protects_provider(
 
         assert (
             repository_storage.repository_registry_root()
-            == registry_directory.resolve()
+            == registry_directory
         )
 
-        assert not registry_directory.exists()
+        assert registry_directory.is_dir()
+        assert not any(registry_directory.iterdir())
 
     finally:
         owner._close_at_exit()
@@ -386,40 +350,14 @@ def test_real_process_owner_protects_provider(
 
 @_WINDOWS_ONLY
 def test_exclusive_blocks_identity_creation(
-    monkeypatch,
+    isolate_registry_process_admission,
     tmp_path,
 ):
-    from contextor.core import registry_admission
-
-    admission_directory = tmp_path / "admission"
-    admission_directory.mkdir()
-
-    registry_directory = tmp_path / "registry"
+    _, owner = isolate_registry_process_admission
+    registry_directory = _initialize_registry()
 
     repo = tmp_path / "repository"
     repo.mkdir()
-
-    monkeypatch.setenv(
-        "CONTEXTOR_REGISTRY_DIR",
-        str(registry_directory),
-    )
-
-    monkeypatch.setattr(
-        registry_admission,
-        "provision_registry_admission_directory",
-        lambda: admission_directory,
-    )
-
-    owner = (
-        registry_process_admission
-        ._ProcessRegistryAdmission()
-    )
-
-    monkeypatch.setattr(
-        registry_process_admission,
-        "ensure_process_registry_admission",
-        owner.ensure,
-    )
 
     try:
         with registry_admission.registry_migration_admission():
@@ -430,7 +368,7 @@ def test_exclusive_blocks_identity_creation(
                     repo
                 )
 
-            assert not registry_directory.exists()
+            assert not any(registry_directory.iterdir())
 
         identity, directory = (
             repository_identity.ensure_repository_identity(
@@ -467,15 +405,8 @@ def test_migration_path_preserves_parent_components(
         ._registry_root_before_resolution()
     )
 
-    runtime_path = (
-        repository_storage
-        ._resolve_repository_registry_root()
-    )
-
     assert migration_path.is_absolute()
     assert ".." in migration_path.parts
-    assert runtime_path == configured.resolve()
-    assert ".." not in runtime_path.parts
 
 
 def test_migration_default_preserves_lexical_location(
@@ -528,10 +459,4 @@ def test_migration_relative_override_becomes_absolute(
         repository_storage
         ._registry_root_before_resolution()
         == tmp_path / configured
-    )
-
-    assert (
-        repository_storage
-        ._resolve_repository_registry_root()
-        == (tmp_path / configured).resolve()
     )

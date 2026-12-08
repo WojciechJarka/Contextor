@@ -9,9 +9,15 @@ from contextor.core import registry_admission
 from contextor.core import registry_migration as migration
 from contextor.core import registry_migration_routing as routing
 from contextor.core import registry_process_admission
+from contextor.core import registry_storage_transition as transition
 from contextor.core import repository_storage
 from contextor.core import repository_identity
 from contextor.core import windows_private_directory as private
+from contextor.core import windows_private_storage as storage
+from contextor.core.shared_exclusive_lock import (
+    LockMode,
+    acquire_file_lock,
+)
 
 from contextor.core.registry_admission import (
     RegistryAdmissionUnavailableError,
@@ -33,7 +39,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def migration_domain(tmp_path, monkeypatch):
+def migration_domain(tmp_path, monkeypatch, isolate_central_registry):
     import win32security
 
     parent = tmp_path / "trusted-parent"
@@ -62,10 +68,26 @@ def migration_domain(tmp_path, monkeypatch):
 
     private._assert_trusted_parent_acl(parent)
 
-    directory = private.create_private_directory(
-        parent,
-        "admission",
+    monkeypatch.setattr(
+        transition,
+        "current_windows_user_profile",
+        lambda: parent,
     )
+    monkeypatch.setattr(
+        storage,
+        "windows_application_data_directory",
+        lambda: parent,
+    )
+    monkeypatch.setattr(
+        storage,
+        "_assert_existing_ancestor_acl",
+        lambda _: None,
+    )
+
+    with transition.registry_storage_transition_admission(
+        initialize_empty=True,
+    ) as (legacy, directory):
+        pass
 
     source = parent / "source"
     source.mkdir()
@@ -73,12 +95,6 @@ def migration_domain(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "CONTEXTOR_REGISTRY_DIR",
         str(source),
-    )
-
-    monkeypatch.setattr(
-        registry_admission,
-        "provision_registry_admission_directory",
-        lambda: directory,
     )
 
     owner = (
@@ -172,16 +188,18 @@ def _generations(directory):
     }
 
 
-def test_legacy_routing_before_migration(
+def test_unpublished_registry_refuses_runtime(
     migration_domain,
 ):
     source, directory, _ = migration_domain
 
-    assert (
+    with pytest.raises(
+        RegistryMigrationError,
+        match="not published",
+    ):
         repository_storage.repository_registry_root()
-        == source
-    )
 
+    assert source.is_dir()
     assert not _routing_file(directory).exists()
 
 
@@ -305,22 +323,23 @@ def test_corrupt_routing_never_falls_back(
     assert record.read_bytes() == b"invalid routing"
 
 
-def test_runtime_blocks_migration(
+def test_legacy_runtime_lock_blocks_migration(
     migration_domain,
 ):
     source, directory, _ = migration_domain
 
-    assert (
-        repository_storage.repository_registry_root()
-        == source
-    )
+    legacy = transition._legacy_coordination_directory()
 
-    with pytest.raises(
-        RegistryAdmissionUnavailableError
+    with acquire_file_lock(
+        legacy / registry_admission.ADMISSION_LOCK_NAME,
+        LockMode.SHARED,
     ):
-        migration.migrate_registry_offline(
-            accept_unverified_legacy_payload=True,
-        )
+        with pytest.raises(
+            RegistryAdmissionUnavailableError
+        ):
+            migration.migrate_registry_offline(
+                accept_unverified_legacy_payload=True,
+            )
 
     assert not _routing_file(directory).exists()
     assert _generations(directory) == set()
@@ -330,14 +349,14 @@ def test_exclusive_blocks_runtime_before_routing(
     migration_domain,
     monkeypatch,
 ):
-    def unexpected_routing():
+    def unexpected_routing(directory):
         pytest.fail(
             "Routing reached after admission failure"
         )
 
     monkeypatch.setattr(
-        repository_storage,
-        "_published_registry_root",
+        registry_process_admission,
+        "_read_authoritative_root",
         unexpected_routing,
     )
 
@@ -468,10 +487,11 @@ def test_copy_failure_preserves_routing_and_source(
     assert not _routing_file(directory).exists()
     assert len(_generations(directory)) == 1
 
-    assert (
+    with pytest.raises(
+        RegistryMigrationError,
+        match="not published",
+    ):
         repository_storage.repository_registry_root()
-        == source
-    )
 
 
 def test_publication_failure_allows_fresh_retry(
@@ -628,22 +648,30 @@ def test_unpublished_generation_is_not_runtime_root(
 
     assert destination.is_dir()
 
-    assert (
+    with pytest.raises(
+        RegistryMigrationError,
+        match="not published",
+    ):
         repository_storage.repository_registry_root()
-        == source
-    )
 
     assert not _routing_file(directory).exists()
 
 
+@pytest.mark.parametrize("location", ("destination", "legacy"))
 def test_source_inside_admission_is_rejected(
     migration_domain,
     monkeypatch,
+    location,
 ):
     _, directory, _ = migration_domain
 
+    parent = (
+        directory
+        if location == "destination"
+        else transition._legacy_coordination_directory()
+    )
     nested = private.create_private_directory(
-        directory,
+        parent,
         "nested-source",
     )
 
@@ -814,8 +842,8 @@ def test_unverified_legacy_payload_requires_explicit_acceptance(
         )
 
     monkeypatch.setattr(
-        registry_admission,
-        "registry_migration_admission",
+        migration,
+        "registry_storage_transition_admission",
         unexpected_admission,
     )
 
@@ -890,8 +918,8 @@ def test_legacy_acceptance_is_not_persisted_after_failure(
         )
 
     monkeypatch.setattr(
-        registry_admission,
-        "registry_migration_admission",
+        migration,
+        "registry_storage_transition_admission",
         unexpected_admission,
     )
 

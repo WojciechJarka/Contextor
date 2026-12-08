@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.registry_process_isolation import isolated_python_command
 
 from contextor.core.analysis.incremental.engine import IncrementalAnalysisEngine
 from contextor.core.analysis.incremental.plan_executor import _prepare_candidate_state
@@ -1466,7 +1467,7 @@ print(json.dumps({"source": hydrated.source, "lineage": len(state.lineage_facts_
     env["CONTEXTOR_CACHE_DIR"] = str(cache_root)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get("PYTHONPATH", "")
     completed = subprocess.run(
-        [sys.executable, "-c", child],
+        isolated_python_command([sys.executable, "-c", child]),
         cwd=str(repo), env=env, text=True, capture_output=True, check=False,
     )
     assert completed.returncode == 0, completed.stderr

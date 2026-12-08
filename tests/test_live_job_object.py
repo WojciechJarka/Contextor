@@ -21,6 +21,7 @@ from contextor.core.live_state.runtime import (
     endpoint_file,
 )
 from contextor.core.reporting_engine.persistent_registry import PersistentIdentityRegistry
+from tests.registry_process_isolation import isolated_python_command
 
 
 def test_windows_primary_spawn_flags_contain_breakaway_and_no_window(monkeypatch):
@@ -208,6 +209,11 @@ def test_real_windows_job_object_breakaway_integration(tmp_path, monkeypatch):
 import os, sys, time
 from pathlib import Path
 from contextor.core.live_state.runtime import connect_or_start
+from tests.registry_process_isolation import (
+    install_live_child_registry_isolation,
+)
+
+install_live_child_registry_isolation()
 
 os.environ["CONTEXTOR_CACHE_DIR"] = {repr(str(cache))}
 repo = Path({repr(str(repo))})
@@ -217,7 +223,9 @@ time.sleep(60)
 """
 
         helper = subprocess.Popen(
-            [sys.executable, "-c", helper_code],
+            isolated_python_command(
+                [sys.executable, "-c", helper_code]
+            ),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             text=True,

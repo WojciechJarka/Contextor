@@ -39,7 +39,7 @@ pytestmark = pytest.mark.live
 
 
 @pytest.fixture
-def authoritative_live_client(tmp_path, monkeypatch):
+def authoritative_live_client(tmp_path, monkeypatch, isolate_live_child_registry):
     from contextor.core.repository_identity import ensure_repository_identity
 
     # The analyzed repository is ``tmp_path``; runtime roots must be siblings

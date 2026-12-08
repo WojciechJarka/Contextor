@@ -270,11 +270,9 @@ def test_existing_runtime_still_rejects_noncanonical_legacy_dacl(
         "current_windows_user_profile",
         lambda: legacy.parent,
     )
-    with pytest.raises(admission.RegistryAdmissionError) as caught:
-        with admission.registry_runtime_admission():
-            pytest.fail("Noncanonical runtime directory was accepted")
-    assert isinstance(caught.value.__cause__, PrivateDirectoryError)
-    assert "differs" in str(caught.value.__cause__)
+    with pytest.raises(PrivateDirectoryError) as caught:
+        registry_admission_directory.provision_registry_admission_directory()
+    assert "differs" in str(caught.value)
     assert _signature(legacy) == before
 
 

@@ -814,6 +814,7 @@ class CanonicalLiveServer:
         mutation_guard: Callable[[Mapping[str, Any], threading.Event], Any] | None = None,
         recovery_verification_guard: Callable[[], Any] | None = None,
         repository_identity_reader: Callable[[], Any] | None = None,
+        authority_ready_reader: Callable[[], bool] | None = None,
     ):
         if revision is not None and (
             isinstance(revision, bool)
@@ -867,6 +868,7 @@ class CanonicalLiveServer:
         self._mutation_guard = mutation_guard
         self._recovery_verification_guard = recovery_verification_guard
         self._repository_identity_reader = repository_identity_reader
+        self._authority_ready_reader = authority_ready_reader
         self._recovery_verification_context = None
         self._pending_recovery_certificate: dict[str, Any] | None = None
         self._recovery_certificate_deadline: float | None = None
@@ -2333,6 +2335,10 @@ class CanonicalLiveServer:
                 "seq": committed_seq,
             }
 
+    def _authority_is_ready(self) -> bool:
+        reader = self._authority_ready_reader
+        return reader is None or reader() is True
+
     def _dispatch(self, request: Any) -> dict[str, Any]:
         if not isinstance(request, dict) or not isinstance(request.get("operation"), str):
             return {"status": "error", "error": "invalid_request"}
@@ -2347,6 +2353,10 @@ class CanonicalLiveServer:
                     self._stop.wait(remaining)
             self._expire_recovery_certificate()
             return {"status": "ok"}
+
+        authority_ready = self._authority_is_ready()
+        if not authority_ready and operation != "authority_status":
+            return {"status": "error", "error": "authority_not_ready"}
 
         # Desktop authority callbacks cross the RuntimeLease/observability
         # boundary and may synchronously emit back into record_authority_event.
@@ -2711,6 +2721,7 @@ class CanonicalLiveServer:
                     return {"status": "error", "error": "authority_identity_unavailable"}
                 return {
                     "status": "ok",
+                    "authority_ready": authority_ready,
                     "protocol_version": LIVE_PROTOCOL_VERSION,
                     "revision": self._revision,
                     "repo_id": self._authority_identity.get("repo_id"),

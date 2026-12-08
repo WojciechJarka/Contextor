@@ -13,6 +13,7 @@ from contextor.core.live_state import (
     CanonicalLiveServer,
     EndpointSchemaError,
     LiveEndpoint,
+    LiveStateClient,
     SecondDesktopActive,
     connect,
     connect_or_start,
@@ -33,6 +34,9 @@ from contextor.core.live_state.runtime_lease import (
 )
 from contextor.core.repository_identity import read_repository_identity
 from contextor.core.reporting_engine.persistent_registry import PersistentIdentityRegistry
+
+
+pytestmark = pytest.mark.usefixtures("isolate_live_child_registry")
 
 
 def test_connect_preserves_default_reconciliation_and_forwards_strict_opt_out(
@@ -84,7 +88,7 @@ def test_verified_existing_read_only_rejects_missing_binding_without_generation_
         def __init__(self, endpoint, **kwargs):
             self.endpoint = endpoint
         def authority_status(self):
-            return {"status": "ok"}
+            return {"status": "ok", "authority_ready": True}
         def ping(self):
             return {"status": "ok", "revision": 4}
     monkeypatch.setattr(runtime_module, "_read_endpoint", lambda *a, **k: endpoint)
@@ -121,6 +125,50 @@ def test_verified_existing_read_only_rejects_missing_binding_without_generation_
     assert not generation_file.exists()
 
 
+@pytest.mark.parametrize("readiness", [False, None, 1, "true"])
+def test_verified_existing_rejects_unready_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readiness
+) -> None:
+    endpoint = SimpleNamespace(
+        service_instance_id="service", lease_generation=3, pid=123,
+        process_start_identity="start", owner_pid=None, owner_token=None,
+        fingerprint=lambda: "fingerprint",
+    )
+    lease = SimpleNamespace(
+        service_instance_id="service", lease_generation=3, service_pid=123,
+        process_start_identity="start", endpoint_fingerprint="fingerprint",
+    )
+    record = SimpleNamespace(
+        status="active", endpoint_fingerprint="fingerprint",
+        last_service_instance_id="service", last_lease_generation=3,
+    )
+    class Manager:
+        def read_live_lease(self):
+            return lease
+        def read_generation(self):
+            return record
+    class Client:
+        def __init__(self, endpoint, **kwargs):
+            pass
+        def authority_status(self):
+            status = {"status": "ok"}
+            if readiness is not None:
+                status["authority_ready"] = readiness
+            return status
+    events = []
+    monkeypatch.setattr(runtime_module, "_read_endpoint", lambda *a, **k: endpoint)
+    monkeypatch.setattr(runtime_module, "_endpoint_matches_domain", lambda *a: True)
+    monkeypatch.setattr(runtime_module, "_process_identity", lambda _: ("image", "start", True))
+    monkeypatch.setattr(runtime_module, "_status_matches_endpoint", lambda *a: True)
+    monkeypatch.setattr(runtime_module, "_safe_trace_event", lambda *a, **k: events.append((a, k)))
+    monkeypatch.setattr(runtime_module, "LiveStateClient", Client)
+    assert runtime_module._verified_existing_client(
+        tmp_path, object(), object(), Manager(),
+        reconcile_missing_endpoint_binding=False,
+    ) is None
+    assert any(fields.get("reason_code") == "AUTHORITY_NOT_READY" for _, fields in events)
+
+
 def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "repo") -> Path:
     repo = tmp_path / name
     repo.mkdir()
@@ -150,6 +198,93 @@ def _authority_event_types(logs_root: Path) -> list[str]:
             if payload.get("_type") == "authority_event":
                 records.append(payload["event_type"])
     return records
+
+
+def test_runtime_rejects_requests_until_authority_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path, monkeypatch)
+    bound = threading.Event()
+    release = threading.Event()
+    original_bind = RuntimeLeaseManager.bind_endpoint
+    errors: list[BaseException] = []
+
+    def blocked_bind(self, lease, fingerprint):
+        result = original_bind(self, lease, fingerprint)
+        bound.set()
+        if not release.wait(timeout=10):
+            raise TimeoutError("test did not release endpoint bind")
+        return result
+
+    monkeypatch.setattr(RuntimeLeaseManager, "bind_endpoint", blocked_bind)
+    before_events = _authority_event_types(runtime_logs_dir())
+
+    def run() -> None:
+        try:
+            runtime_module.run_service(repo)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    client = None
+    try:
+        assert bound.wait(timeout=10), repr(errors)
+        endpoint = runtime_module._read_endpoint(repo, strict=True)
+        assert endpoint is not None
+        fingerprint = endpoint.fingerprint()
+        client = LiveStateClient(endpoint)
+        status = client.authority_status()
+        assert status["status"] == "ok"
+        assert status["authority_ready"] is False
+        assert connect(repo) is None
+        for operation, payload in (
+            ("ping", {}), ("snapshot", {}),
+            ("canonical_query", {}), ("submit_update_file", {}),
+            ("claim_desktop", {}), ("shutdown", {}),
+        ):
+            assert client.request(operation, **payload) == {
+                "status": "error", "error": "authority_not_ready",
+            }
+        identity = read_repository_identity(repo)
+        assert identity is not None
+        domain = RuntimeDomain.from_identity(identity, mode="production")
+        manager = RuntimeLeaseManager(domain)
+        lease = manager.read_live_lease()
+        assert lease is not None
+        assert manager.read_generation().status == "active"
+        assert AuthorityLivenessVerifier(domain).verify(lease).status is LivenessStatus.LIVE
+        assert runtime_module._read_endpoint(repo, strict=True).fingerprint() == fingerprint
+
+        release.set()
+        deadline = time.monotonic() + 10
+        attached = None
+        while time.monotonic() < deadline:
+            attached = connect(repo)
+            if attached is not None:
+                break
+            threading.Event().wait(0.01)
+        assert attached is not None
+        assert attached.authority_status()["authority_ready"] is True
+        assert attached.ping()["status"] == "ok"
+        assert attached.request("snapshot")["status"] == "ok"
+        assert attached.request("shutdown")["status"] == "ok"
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert errors == []
+        new_events = _authority_event_types(runtime_logs_dir())[len(before_events):]
+        assert new_events.count("RUNTIME_AUTHORITY_READY") == 1
+        assert "RUNTIME_AUTHORITY_BOOTSTRAP_FAIL" not in new_events
+        assert manager.read_live_lease() is None
+        assert not endpoint_file(repo).exists()
+    finally:
+        release.set()
+        if client is not None:
+            try:
+                client.request("shutdown", timeout=1)
+            except Exception:
+                pass
+        thread.join(timeout=10)
 
 
 def test_bootstrap_publishes_exact_lease_endpoint_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

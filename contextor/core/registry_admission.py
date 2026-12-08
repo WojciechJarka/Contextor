@@ -8,9 +8,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
-from contextor.core.registry_admission_directory import (
-    provision_registry_admission_directory,
-)
 from contextor.core.shared_exclusive_lock import (
     LockMode,
     LockUnavailableError,
@@ -99,9 +96,9 @@ def _registry_admission_at(
 @contextmanager
 def _registry_admission(
     mode: LockMode,
-) -> Iterator[None]:
+) -> Iterator[Path]:
     try:
-        directory = provision_registry_admission_directory()
+        directory = _registry_coordination_directory()
 
     except RegistryAdmissionError:
         raise
@@ -111,21 +108,29 @@ def _registry_admission(
         ) from exc
 
     with _registry_admission_at(directory, mode):
-        yield
+        yield directory
+
+
+def _registry_coordination_directory() -> Path:
+    from contextor.core.registry_storage_transition import (
+        validate_registry_storage_directory,
+    )
+
+    return validate_registry_storage_directory()
 
 
 @contextmanager
-def registry_runtime_admission() -> Iterator[None]:
-    """Hold shared admission for a registry consumer's lifetime."""
-    with _registry_admission(LockMode.SHARED):
-        yield
+def registry_runtime_admission() -> Iterator[Path]:
+    """Hold shared admission in protected registry storage."""
+    with _registry_admission(LockMode.SHARED) as directory:
+        yield directory
 
 
 @contextmanager
-def registry_migration_admission() -> Iterator[None]:
-    """Hold exclusive admission throughout offline migration."""
-    with _registry_admission(LockMode.EXCLUSIVE):
-        yield
+def registry_migration_admission() -> Iterator[Path]:
+    """Hold exclusive admission in protected registry storage."""
+    with _registry_admission(LockMode.EXCLUSIVE) as directory:
+        yield directory
 
 
 __all__ = [

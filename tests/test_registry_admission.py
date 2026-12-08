@@ -19,7 +19,7 @@ def directory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         admission,
-        "provision_registry_admission_directory",
+        "_registry_coordination_directory",
         lambda: directory,
     )
 
@@ -176,7 +176,7 @@ def test_provisioning_failure_prevents_acquisition(
 
     monkeypatch.setattr(
         admission,
-        "provision_registry_admission_directory",
+        "_registry_coordination_directory",
         fail_provisioning,
     )
 
@@ -264,7 +264,7 @@ def _hold_runtime(directory, connection):
 
     from contextor.core import registry_admission as worker
 
-    worker.provision_registry_admission_directory = (
+    worker._registry_coordination_directory = (
         lambda: Path(directory)
     )
 

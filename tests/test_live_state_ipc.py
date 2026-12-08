@@ -28,6 +28,7 @@ from contextor.core.analysis.state_manager import (
 )
 from contextor.core.paths import repo_cache_dir
 from contextor.core.domain.validation import ValidationError
+from tests.registry_process_isolation import isolated_python_command
 
 
 def _poll_until_reconciled(watcher, expected, timeout=10.0):
@@ -2397,7 +2398,11 @@ def test_desktop_watcher_reports_syntax_location(tmp_path):
         thread.join(timeout=2)
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_real_service_process_starts_connects_and_stops(tmp_path, monkeypatch):
+    from contextor.core.paths import runtime_logs_dir
+    from contextor.core.live_state import runtime as runtime_module
+
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -2407,13 +2412,30 @@ def test_real_service_process_starts_connects_and_stops(tmp_path, monkeypatch):
 
     client = connect_or_start(repo)
     endpoint = endpoint_file(repo)
+    service_pid = client.service_pid
+    service_instance_id = client.endpoint.service_instance_id
     try:
+        assert client.authority_status()["authority_ready"] is True
         assert client.ping()["status"] == "ok"
         assert endpoint.is_file()
     finally:
         client.request("shutdown")
+    deadline = time.monotonic() + 10
+    while runtime_module._is_pid_alive(service_pid) and time.monotonic() < deadline:
+        threading.Event().wait(0.01)
+    assert not runtime_module._is_pid_alive(service_pid)
+    event_types = []
+    for path in runtime_logs_dir().glob("contextor_runtime_*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if (record.get("_type") == "authority_event"
+                    and record.get("service_instance_id") == service_instance_id):
+                event_types.append(record["event_type"])
+    assert event_types.count("RUNTIME_AUTHORITY_READY") == 1
+    assert "RUNTIME_AUTHORITY_BOOTSTRAP_FAIL" not in event_types
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_real_process_busy_update_does_not_spawn_second_live_owner(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2438,6 +2460,7 @@ def test_real_process_busy_update_does_not_spawn_second_live_owner(tmp_path, mon
         assert not endpoint.exists()
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_test_live_runtime_isolation_preserves_existing_live_service(
     tmp_path, monkeypatch
 ):
@@ -2492,6 +2515,7 @@ def test_test_live_runtime_isolation_preserves_existing_live_service(
         assert not endpoint_a.exists()
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_connect_or_start_ownership_when_spawning_new(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2513,6 +2537,7 @@ def test_connect_or_start_ownership_when_spawning_new(tmp_path, monkeypatch):
         client.request("shutdown")
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_owner_pid_match_without_owner_token_is_not_owner(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2596,6 +2621,7 @@ def test_legacy_endpoint_is_rejected_before_post_spawn_attach(tmp_path, monkeypa
         thread.join(timeout=2)
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_connect_or_start_ownership_when_reconnecting_existing(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2615,6 +2641,7 @@ def test_connect_or_start_ownership_when_reconnecting_existing(tmp_path, monkeyp
         first_client.request("shutdown")
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_connect_or_start_replaces_proven_orphan_with_dead_owner(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2628,7 +2655,9 @@ def test_connect_or_start_replaces_proven_orphan_with_dead_owner(tmp_path, monke
     import sys
     env = dict(os.environ)
     proc = subprocess.Popen(
-        [sys.executable, "-m", "contextor.core.live_state.runtime", "--repo", str(repo), "--owner-pid", "99999999"],
+        isolated_python_command(
+            [sys.executable, "-m", "contextor.core.live_state.runtime", "--repo", str(repo), "--owner-pid", "99999999"]
+        ),
         cwd=str(repo),
         env=env,
         stdin=subprocess.DEVNULL,
@@ -2788,6 +2817,7 @@ def test_terminate_pid_tree_kills_process_and_children(tmp_path):
             pass
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_endpoint_cleanup_does_not_delete_newer_pid_endpoint(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2818,6 +2848,7 @@ def test_endpoint_cleanup_does_not_delete_newer_pid_endpoint(tmp_path, monkeypat
             pass
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_owner_token_is_metadata_only_for_protocol_clients(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2850,6 +2881,7 @@ def test_owner_token_is_metadata_only_for_protocol_clients(tmp_path, monkeypatch
         client_a.request("shutdown")
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_owner_pid_reuse_or_mismatched_token_does_not_grant_ownership(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2872,6 +2904,7 @@ def test_owner_pid_reuse_or_mismatched_token_does_not_grant_ownership(tmp_path, 
         client.request("shutdown")
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_concurrent_connect_or_start_creates_single_service(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -2915,33 +2948,116 @@ def test_watchdog_terminates_runtime_when_owner_process_dies(tmp_path, monkeypat
 
     from contextor.core.live_state.runtime import _is_pid_alive, connect
 
-    # Spawn a short-lived parent process that starts the live runtime with its own PID
-    script = (
-        "import sys, os, time, subprocess; "
-        f"repo = {repr(str(repo))}; "
-        f"cache = {repr(str(cache))}; "
-        "os.environ['CONTEXTOR_CACHE_DIR'] = cache; "
-        "cmd = [sys.executable, '-m', 'contextor.core.live_state.runtime', '--repo', repo, '--owner-pid', str(os.getpid())]; "
-        "proc = subprocess.Popen(cmd, cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-        "time.sleep(1.0); "
-        "sys.exit(0)"
+    import subprocess
+    import sys
+
+    ready = tmp_path / "watchdog-ready"
+    release = tmp_path / "watchdog-release"
+
+    script = f"""
+import os
+import time
+from pathlib import Path
+from contextor.core.live_state.runtime import connect_or_start
+from tests.registry_process_isolation import (
+    install_live_child_registry_isolation,
+)
+
+install_live_child_registry_isolation()
+
+repo = Path({str(repo)!r})
+ready = Path({str(ready)!r})
+release = Path({str(release)!r})
+
+client = connect_or_start(
+    repo,
+    owner_pid=os.getpid(),
+)
+
+assert client.ping().get("status") == "ok"
+
+ready.write_text(
+    str(client.service_pid),
+    encoding="ascii",
+)
+
+deadline = time.monotonic() + 30.0
+
+while not release.exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Watchdog owner release missing")
+    time.sleep(0.05)
+"""
+
+    parent = subprocess.Popen(
+        isolated_python_command(
+            [sys.executable, "-c", script]
+        )
     )
-    parent = subprocess.Popen([sys.executable, "-c", script])
-    parent.wait(timeout=5)
-    assert not _is_pid_alive(parent.pid)
 
-    # Watchdog inside runtime.py should detect owner parent is dead and terminate itself within bounded time
-    deadline = time.monotonic() + 5.0
-    terminated = False
-    while time.monotonic() < deadline:
-        if connect(repo) is None:
-            terminated = True
-            break
-        time.sleep(0.1)
+    service_pid = None
 
-    assert terminated is True
+    try:
+        deadline = time.monotonic() + 15.0
+
+        while not ready.is_file():
+            assert parent.poll() is None, (
+                "Watchdog owner exited before runtime readiness"
+            )
+
+            if time.monotonic() >= deadline:
+                pytest.fail("Watchdog runtime readiness timeout")
+
+            time.sleep(0.05)
+
+        service_pid = int(
+            ready.read_text(encoding="ascii")
+        )
+
+        assert _is_pid_alive(service_pid)
+
+        client = connect(repo)
+
+        assert client is not None
+        assert client.service_pid == service_pid
+        assert client.ping().get("status") == "ok"
+
+        release.touch()
+
+        assert parent.wait(timeout=5) == 0
+        assert not _is_pid_alive(parent.pid)
+
+        deadline = time.monotonic() + 5.0
+
+        while _is_pid_alive(service_pid):
+            if time.monotonic() >= deadline:
+                pytest.fail(
+                    "Runtime survived owner termination"
+                )
+
+            time.sleep(0.1)
+
+        assert connect(repo) is None
+
+    finally:
+        if parent.poll() is None:
+            parent.terminate()
+            parent.wait(timeout=5)
+
+        if (
+            service_pid is not None
+            and _is_pid_alive(service_pid)
+        ):
+            client = connect(repo)
+
+            if (
+                client is not None
+                and client.service_pid == service_pid
+            ):
+                client.request("shutdown")
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_watchdog_keeps_runtime_alive_while_owner_lives(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     repo = tmp_path / "repo"
@@ -3087,6 +3203,7 @@ def test_get_events_continuity_gap_detection_and_retention_contract():
     assert len(r_neg["events"]) == 20
 
 
+@pytest.mark.usefixtures("isolate_live_child_registry")
 def test_connect_or_start_slow_healthy_startup(tmp_path, monkeypatch):
     """Regression: Slow healthy startup where endpoint appears after normal connection timeout
     but within cold-start initialization budget.

@@ -651,6 +651,9 @@ def _verified_existing_client(
     if not _status_matches_endpoint(status, endpoint):
         reject("AUTHORITY_STATUS_MISMATCH", endpoint, pid_alive=True)
         return None
+    if status.get("authority_ready") is not True:
+        reject("AUTHORITY_NOT_READY", endpoint, pid_alive=True)
+        return None
     try:
         lease = manager.read_live_lease()
         record = manager.read_generation()
@@ -1466,6 +1469,15 @@ def run_service(
     authority_emitter = None
     ownership_resolved = False
 
+    def _authority_is_ready() -> bool:
+        with service_state_lock:
+            return (
+                service_ready_committed
+                and not service_terminated.is_set()
+                and server is not None
+                and not server._stop.is_set()
+            )
+
     def _raise_if_service_terminated(stage: str) -> None:
         with service_state_lock:
             failure = service_failure[0] if service_failure else None
@@ -1699,6 +1711,7 @@ def run_service(
             recovery_verification_guard=_repository_recovery_verification_guard(root),
             repository_identity_reader=lambda: read_repository_identity(root),
             authority_identity=authority_identity,
+            authority_ready_reader=_authority_is_ready,
             desktop_claim=desktop_claim,
             desktop_claim_reader=lambda: manager.read_desktop_claim(lease),
             desktop_claim_acquirer=lambda desktop_id, desktop_pid, desktop_start: manager.claim_desktop(

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.registry_process_isolation import isolated_registry_root
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -46,10 +47,10 @@ def isolate_live_test_artifacts(request, tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolate_central_registry(tmp_path, monkeypatch):
+def isolate_central_registry(tmp_path, monkeypatch, isolate_live_test_artifacts, request):
     """No test may write repository identities into Contextor's real registry."""
 
-    if "CONTEXTOR_REGISTRY_DIR" not in __import__("os").environ:
+    if request.node.get_closest_marker("live") is None:
         monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(tmp_path / "registries"))
 
 
@@ -61,14 +62,24 @@ def isolate_registry_process_admission(monkeypatch):
 
     monkeypatch.setattr(
         repository_storage,
-        "_ensure_registry_runtime_admission",
-        lambda: None,
+        "_resolve_repository_registry_root",
+        isolated_registry_root,
+    )
+
+
+@pytest.fixture
+def isolate_live_child_registry(monkeypatch):
+    from contextor.core.live_state import runtime
+    from tests.registry_process_isolation import (
+        wrap_live_runtime_spawn,
     )
 
     monkeypatch.setattr(
-        repository_storage,
-        "_published_registry_root",
-        lambda: None,
+        runtime,
+        "_spawn_runtime_subprocess",
+        wrap_live_runtime_spawn(
+            runtime._spawn_runtime_subprocess
+        ),
     )
 
 
