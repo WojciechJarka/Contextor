@@ -7,6 +7,7 @@ from pathlib import Path
 
 from contextor.core.windows_private_directory import (
     PrivateDirectoryError,
+    _assert_existing_ancestor_acl,
     _assert_trusted_parent_acl,
     ensure_private_directory,
 )
@@ -80,21 +81,55 @@ def private_storage_path() -> Path:
     )
 
 
+def _assert_storage_ancestor_chain(base: Path) -> Path:
+    """Check existing local storage ancestors.
+
+    This is a conservative ACL policy check, not an
+    atomic guarantee against concurrent replacement.
+    """
+    import win32con
+    import win32file
+
+    if not base.is_absolute() or ".." in base.parts:
+        raise PrivateDirectoryError(
+            "Storage base must be an absolute plain path"
+        )
+
+    if (
+        len(base.drive) != 2
+        or not base.drive.endswith(":")
+        or win32file.GetDriveType(base.anchor)
+        != win32con.DRIVE_FIXED
+    ):
+        raise PrivateDirectoryError(
+            "Protected storage requires a local fixed volume"
+        )
+
+    base = _assert_plain_directory_path(base)
+
+    for ancestor in reversed(base.parents):
+        _assert_existing_ancestor_acl(ancestor)
+
+    _assert_trusted_parent_acl(
+        base,
+        allow_system_owner=True,
+    )
+
+    return base
+
+
 def provision_private_storage() -> Path:
     """Provision the canonical private application directory.
 
     Does not authorize migration or runtime admission.
-    The caller must independently establish ancestor trust.
+    Checks existing ancestors but does not guarantee atomic
+    protection against concurrent path replacement.
     """
     base = windows_application_data_directory()
 
-    application = base / APPLICATION_DIRECTORY_NAME
-
     try:
-        _assert_trusted_parent_acl(
-            base,
-            allow_system_owner=True,
-        )
+        base = _assert_storage_ancestor_chain(base)
+        application = base / APPLICATION_DIRECTORY_NAME
 
         try:
             application.lstat()

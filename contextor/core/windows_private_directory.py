@@ -120,20 +120,18 @@ def _current_token_user_sid() -> str:
         kernel.CloseHandle(token)
 
 
-def _assert_trusted_parent_acl(
+def _assert_filesystem_object_acl(
     parent: Path,
     *,
     allow_system_owner: bool = False,
+    existing_ancestor: bool = False,
 ) -> None:
-    """Reject parent DACLs allowing unauthorized mutation.
+    """Check one filesystem object against the selected ACL policy.
 
-    The parent must be owned by the current user.
-    SYSTEM ownership is accepted only when explicitly
-    enabled by the caller.
-
-    This validates the parent object only. It does not
-    establish protection of its complete ancestor chain
-    or provide atomic protection against path replacement.
+    Immediate parents require the current user as owner, or
+    SYSTEM when explicitly allowed. Existing ancestors use
+    the separate owner and access policy. This checks only
+    one object and gives no atomic path-replacement guarantee.
     """
     import win32api
     import win32security
@@ -187,7 +185,24 @@ def _assert_trusted_parent_acl(
 
     owner_sid = security.ConvertSidToStringSid(owner)
 
-    if owner_sid != current_sid:
+    if existing_ancestor:
+        if owner_sid not in trusted:
+            installer_sid, _, _ = security.LookupAccountName(
+                None,
+                r"NT SERVICE\TrustedInstaller",
+            )
+            installer_sid = security.ConvertSidToStringSid(
+                installer_sid
+            )
+
+            if owner_sid != installer_sid:
+                raise PrivateDirectoryError(
+                    "Ancestor owner is not trusted"
+                )
+
+            trusted.add(installer_sid)
+
+    elif owner_sid != current_sid:
         if not allow_system_owner:
             raise PrivateDirectoryError(
                 "Parent owner is not the current user"
@@ -212,6 +227,14 @@ def _assert_trusted_parent_acl(
         | 0x20000000  # GENERIC_EXECUTE
     )
 
+    if existing_ancestor:
+        import ntsecuritycon
+
+        harmless |= (
+            ntsecuritycon.FILE_ADD_FILE
+            | ntsecuritycon.FILE_ADD_SUBDIRECTORY
+        )
+
     for index in range(dacl.GetAceCount()):
         ace = dacl.GetAce(index)
         ace_type, ace_flags = ace[0]
@@ -235,6 +258,28 @@ def _assert_trusted_parent_acl(
                 "Parent grants mutation rights to "
                 "an untrusted principal"
             )
+
+
+def _assert_trusted_parent_acl(
+    parent: Path,
+    *,
+    allow_system_owner: bool = False,
+) -> None:
+    """Reject unauthorized mutation of the immediate parent."""
+    _assert_filesystem_object_acl(
+        parent,
+        allow_system_owner=allow_system_owner,
+    )
+
+
+def _assert_existing_ancestor_acl(
+    ancestor: Path,
+) -> None:
+    """Reject unauthorized mutation of an existing path component."""
+    _assert_filesystem_object_acl(
+        ancestor,
+        existing_ancestor=True,
+    )
 
 
 def _private_directory_sddl(user_sid: str) -> str:

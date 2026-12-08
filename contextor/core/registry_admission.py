@@ -6,7 +6,7 @@ from __future__ import annotations
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from contextor.core.registry_admission_directory import (
     provision_registry_admission_directory,
@@ -49,17 +49,22 @@ def _validate_lock_file(path: Path) -> None:
 
 
 @contextmanager
-def _registry_admission(
+def _registry_admission_at(
+    directory: Path,
     mode: LockMode,
+    *,
+    validator: Callable[[Path], None] | None = None,
 ) -> Iterator[None]:
+    """Hold admission at a caller-validated location."""
+    validate = (
+        _validate_lock_file
+        if validator is None
+        else validator
+    )
+
     try:
-        directory = (
-            provision_registry_admission_directory()
-        )
-
         path = directory / ADMISSION_LOCK_NAME
-
-        _validate_lock_file(path)
+        validate(path)
 
     except RegistryAdmissionError:
         raise
@@ -86,8 +91,26 @@ def _registry_admission(
                 "Cannot acquire registry admission"
             ) from exc
 
-        _validate_lock_file(path)
+        validate(path)
 
+        yield
+
+
+@contextmanager
+def _registry_admission(
+    mode: LockMode,
+) -> Iterator[None]:
+    try:
+        directory = provision_registry_admission_directory()
+
+    except RegistryAdmissionError:
+        raise
+    except OSError as exc:
+        raise RegistryAdmissionError(
+            "Cannot establish registry admission location"
+        ) from exc
+
+    with _registry_admission_at(directory, mode):
         yield
 
 

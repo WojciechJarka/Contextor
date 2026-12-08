@@ -263,8 +263,9 @@ def test_reparse_point_fails_closed(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def trusted_base(tmp_path):
+def trusted_base(tmp_path, monkeypatch):
     security = pytest.importorskip("win32security")
+    from contextor.core import windows_private_storage as storage
     from contextor.core.windows_private_directory import (
         _current_token_user_sid,
         _private_directory_sddl,
@@ -276,6 +277,11 @@ def trusted_base(tmp_path):
     )
     security.SetFileSecurity(
         str(tmp_path), security.DACL_SECURITY_INFORMATION, descriptor
+    )
+    # Pytest's temporary hierarchy is outside the production path policy.
+    # Keep the real checks on base, application, and private storage.
+    monkeypatch.setattr(
+        storage, "_assert_existing_ancestor_acl", lambda ancestor: None
     )
     return tmp_path
 
@@ -505,3 +511,185 @@ def test_provision_calls_resolver_once(monkeypatch, trusted_base):
     monkeypatch.setattr(storage, "windows_application_data_directory", resolve)
     provision_private_storage()
     assert len(calls) == 1
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_checks_root_to_base_in_order(
+    monkeypatch, tmp_path
+):
+    from contextor.core import windows_private_storage as storage
+
+    calls = []
+    monkeypatch.setattr(
+        storage,
+        "_assert_existing_ancestor_acl",
+        lambda ancestor: calls.append(("ancestor", ancestor)),
+    )
+    monkeypatch.setattr(
+        storage,
+        "_assert_trusted_parent_acl",
+        lambda base, **kwargs: calls.append(("base", base, kwargs)),
+    )
+    assert storage._assert_storage_ancestor_chain(tmp_path) == tmp_path
+    assert calls == [
+        *( ("ancestor", ancestor) for ancestor in reversed(tmp_path.parents) ),
+        ("base", tmp_path, {"allow_system_owner": True}),
+    ]
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_fails_at_untrusted_component_without_creation(
+    monkeypatch, tmp_path
+):
+    from contextor.core import windows_private_storage as storage
+
+    ancestors = tuple(reversed(tmp_path.parents))
+    rejected = ancestors[0]
+    calls = []
+
+    def check(ancestor):
+        calls.append(ancestor)
+        if ancestor == rejected:
+            raise PrivateDirectoryError("untrusted ancestor")
+
+    monkeypatch.setattr(storage, "_assert_existing_ancestor_acl", check)
+    for rejected in ancestors:
+        calls.clear()
+        with pytest.raises(PrivateDirectoryError, match="untrusted ancestor"):
+            storage._assert_storage_ancestor_chain(tmp_path)
+        assert calls == list(ancestors[:ancestors.index(rejected) + 1])
+
+    rejected = ancestors[0]
+    calls.clear()
+    monkeypatch.setattr(
+        storage, "windows_application_data_directory", lambda: tmp_path
+    )
+    monkeypatch.setattr(
+        storage,
+        "ensure_private_directory",
+        lambda *_args, **_kwargs: pytest.fail("must not create"),
+    )
+    with pytest.raises(PrivateDirectoryError, match="untrusted ancestor"):
+        provision_private_storage()
+    assert calls == [rejected]
+    assert not (tmp_path / APPLICATION_DIRECTORY_NAME).exists()
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_missing_component(tmp_path):
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.registry_migration_inventory import (
+        RegistryMigrationError,
+    )
+
+    with pytest.raises(RegistryMigrationError, match="inaccessible"):
+        storage._assert_storage_ancestor_chain(tmp_path / "missing")
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_symlink(monkeypatch, tmp_path):
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.registry_migration_inventory import (
+        RegistryMigrationError,
+    )
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Cannot create a test reparse point: {exc}")
+    with pytest.raises(
+        RegistryMigrationError, match="symbolic link|reparse point"
+    ):
+        storage._assert_storage_ancestor_chain(link)
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_junction(tmp_path):
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.registry_migration_inventory import (
+        RegistryMigrationError,
+    )
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    completed = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode:
+        pytest.skip("Cannot create a test junction")
+    assert junction.is_junction()
+    with pytest.raises(RegistryMigrationError, match="reparse point"):
+        storage._assert_storage_ancestor_chain(junction)
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_junction_or_other_reparse(
+    monkeypatch, tmp_path
+):
+    import stat
+    from types import SimpleNamespace
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.registry_migration_inventory import (
+        RegistryMigrationError,
+    )
+
+    plain_lstat = Path.lstat
+
+    def reparse_lstat(path):
+        if path == tmp_path:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            )
+        return plain_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", reparse_lstat)
+    with pytest.raises(RegistryMigrationError, match="reparse point"):
+        storage._assert_storage_ancestor_chain(tmp_path)
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_relative_and_unc_paths():
+    from contextor.core import windows_private_storage as storage
+
+    with pytest.raises(PrivateDirectoryError, match="absolute plain"):
+        storage._assert_storage_ancestor_chain(Path("relative"))
+    with pytest.raises(PrivateDirectoryError, match="local fixed volume"):
+        storage._assert_storage_ancestor_chain(Path(r"\\server\share\folder"))
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_rejects_network_volume(monkeypatch, tmp_path):
+    import win32con
+    import win32file
+    from contextor.core import windows_private_storage as storage
+
+    monkeypatch.setattr(
+        win32file, "GetDriveType", lambda anchor: win32con.DRIVE_REMOTE
+    )
+    with pytest.raises(PrivateDirectoryError, match="local fixed volume"):
+        storage._assert_storage_ancestor_chain(tmp_path)
+
+
+@_WINDOWS_ONLY
+def test_ancestor_chain_keeps_strict_base_policy(monkeypatch, tmp_path):
+    from contextor.core import windows_private_storage as storage
+
+    monkeypatch.setattr(
+        storage, "_assert_existing_ancestor_acl", lambda ancestor: None
+    )
+
+    def reject(base, **kwargs):
+        assert base == tmp_path
+        assert kwargs == {"allow_system_owner": True}
+        raise PrivateDirectoryError("untrusted base")
+
+    monkeypatch.setattr(storage, "_assert_trusted_parent_acl", reject)
+    with pytest.raises(PrivateDirectoryError, match="untrusted base"):
+        storage._assert_storage_ancestor_chain(tmp_path)

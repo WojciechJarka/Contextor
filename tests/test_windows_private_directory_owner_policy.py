@@ -248,3 +248,160 @@ def test_create_private_directory_forwards_owner_policy(
     ]
 
     assert not (tmp_path / "private-child").exists()
+
+
+def _read_sddl_descriptor(monkeypatch, security, path, sddl):
+    descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        sddl, security.SDDL_REVISION_1
+    )
+
+    def read_descriptor(actual_path, information):
+        assert actual_path == str(path)
+        assert information == (
+            security.OWNER_SECURITY_INFORMATION
+            | security.DACL_SECURITY_INFORMATION
+        )
+        return descriptor
+
+    monkeypatch.setattr(security, "GetFileSecurity", read_descriptor)
+
+
+@pytest.mark.parametrize(
+    ("owner", "accepted"),
+    [
+        ("current", True),
+        ("system", True),
+        ("administrators", True),
+        ("installer", True),
+        ("everyone", False),
+    ],
+)
+def test_existing_ancestor_owner_policy(
+    tmp_path, monkeypatch, security, principals, owner, accepted
+):
+    installer, _, _ = security.LookupAccountName(
+        None, r"NT SERVICE\TrustedInstaller"
+    )
+    principals["installer"] = security.ConvertSidToStringSid(installer)
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals[owner]}D:P"
+        f"(A;;FA;;;{principals['current']})"
+        f"(A;;FA;;;{principals['system']})"
+        f"(A;;FA;;;{principals['administrators']})",
+    )
+    if accepted:
+        windows_private_directory._assert_existing_ancestor_acl(tmp_path)
+    else:
+        with pytest.raises(
+            windows_private_directory.PrivateDirectoryError,
+            match="Ancestor owner is not trusted",
+        ):
+            windows_private_directory._assert_existing_ancestor_acl(
+                tmp_path
+            )
+
+
+@pytest.mark.parametrize("right", ("FILE_ADD_FILE", "FILE_ADD_SUBDIRECTORY"))
+def test_ancestor_allows_only_creation_on_distant_component(
+    tmp_path, monkeypatch, security, principals, right
+):
+    import ntsecuritycon
+
+    mask = getattr(ntsecuritycon, right)
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals['current']}D:P"
+        f"(A;;FA;;;{principals['current']})"
+        f"(A;;0x{mask:x};;;{principals['everyone']})",
+    )
+    windows_private_directory._assert_existing_ancestor_acl(tmp_path)
+    with pytest.raises(
+        windows_private_directory.PrivateDirectoryError,
+        match="mutation rights",
+    ):
+        windows_private_directory._assert_trusted_parent_acl(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "right",
+    (
+        "DELETE",
+        "FILE_DELETE_CHILD",
+        "FILE_WRITE_ATTRIBUTES",
+        "FILE_WRITE_EA",
+        "WRITE_DAC",
+        "WRITE_OWNER",
+        "GENERIC_WRITE",
+        "GENERIC_ALL",
+    ),
+)
+def test_ancestor_rejects_mutation_of_existing_component(
+    tmp_path, monkeypatch, security, principals, right
+):
+    import ntsecuritycon
+
+    mask = getattr(ntsecuritycon, right)
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals['current']}D:P"
+        f"(A;;FA;;;{principals['current']})"
+        f"(A;;0x{mask:x};;;{principals['everyone']})",
+    )
+    with pytest.raises(
+        windows_private_directory.PrivateDirectoryError,
+        match="mutation rights",
+    ):
+        windows_private_directory._assert_existing_ancestor_acl(tmp_path)
+
+
+def test_ancestor_rejects_null_dacl(
+    tmp_path, monkeypatch, security, principals
+):
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals['current']}D:NO_ACCESS_CONTROL",
+    )
+    with pytest.raises(
+        windows_private_directory.PrivateDirectoryError,
+        match="NULL DACL",
+    ):
+        windows_private_directory._assert_existing_ancestor_acl(tmp_path)
+
+
+def test_ancestor_rejects_unsupported_ace(
+    tmp_path, monkeypatch, security, principals
+):
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals['current']}D:P"
+        f"(D;;FW;;;{principals['everyone']})",
+    )
+    with pytest.raises(
+        windows_private_directory.PrivateDirectoryError,
+        match="unsupported ACE type",
+    ):
+        windows_private_directory._assert_existing_ancestor_acl(tmp_path)
+
+
+def test_ancestor_ignores_inherit_only_ace(
+    tmp_path, monkeypatch, security, principals
+):
+    _read_sddl_descriptor(
+        monkeypatch,
+        security,
+        tmp_path,
+        f"O:{principals['current']}D:P"
+        f"(A;OICIIO;FA;;;{principals['everyone']})",
+    )
+    windows_private_directory._assert_existing_ancestor_acl(tmp_path)
