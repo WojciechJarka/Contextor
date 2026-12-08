@@ -116,7 +116,7 @@ def test_migration_preserves_identifiers_bytes_and_source(domain):
         inspect_registry_root_for_migration(source),
         inspect_registry_root_for_migration(destination),
     )
-    assert transition._read_legacy_retirement(legacy) == source
+    assert transition._read_legacy_retirement(legacy).source == source
     assert routing._read_published_registry_root(coordination) == destination
     assert destination.parent.parent == coordination
 
@@ -125,7 +125,7 @@ def test_legacy_reader_rejects_valid_retirement_with_canonical_acl(domain):
     source, legacy, _ = domain
     with transition.registry_storage_transition_admission():
         transition._publish_legacy_retirement(legacy, source)
-    assert transition._read_legacy_retirement(legacy) == source
+    assert transition._read_legacy_retirement(legacy).source == source
     with pytest.raises(RegistryMigrationError):
         routing._read_published_registry_root(legacy)
 
@@ -197,7 +197,7 @@ def test_routing_failure_after_retirement_retries_new_generation(
     coordination = _coordination(private_root)
     abandoned = _generation_names(coordination)
     assert len(abandoned) == 1
-    assert transition._read_legacy_retirement(legacy) == source
+    assert transition._read_legacy_retirement(legacy).source == source
     assert not _record(coordination).exists()
     with pytest.raises(RegistryMigrationError):
         routing._read_published_registry_root(legacy)
@@ -220,7 +220,7 @@ def test_retirement_pins_source_despite_changed_override(
     monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(alternate))
     destination = _migrate()
     assert _snapshot(destination) == _snapshot(source)
-    assert transition._read_legacy_retirement(legacy) == source
+    assert transition._read_legacy_retirement(legacy).source == source
     assert routing._read_published_registry_root(
         _coordination(private_root)
     ) == destination
@@ -318,13 +318,10 @@ def test_invalid_retirement_fails_before_new_authority(
             str(path), security.DACL_SECURITY_INFORMATION, descriptor
         )
 
-    expected_error = (
-        RegistryAdmissionError
-        if invalid in ("hardlink", "reparse")
-        else RegistryMigrationError
-    )
-    with pytest.raises(expected_error):
+    with pytest.raises(RegistryMigrationError) as error:
         _migrate()
+    if invalid in ("hardlink", "reparse"):
+        assert isinstance(error.value.__cause__, RegistryAdmissionError)
     assert not _record(_coordination(private_root)).exists()
     assert _generation_names(_coordination(private_root)) == set()
 

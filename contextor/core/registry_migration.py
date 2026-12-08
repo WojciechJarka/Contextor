@@ -33,6 +33,9 @@ from contextor.core.registry_storage_transition import (
     registry_storage_transition_admission,
 )
 from contextor.core.repository_storage import (
+    _configured_registry_root,
+    _default_windows_registry_path,
+    _legacy_installation_registry_path,
     _registry_root_before_resolution,
 )
 from contextor.core.windows_private_directory import (
@@ -157,14 +160,23 @@ def _migrate_registry_storage_offline(
                     "Registry routing is already published"
                 )
 
-            retired_source = _read_legacy_retirement(
+            retirement = _read_legacy_retirement(
                 legacy
             )
 
+            if (
+                retirement is not None
+                and retirement.source is None
+            ):
+                raise RegistryMigrationError(
+                    "Empty storage initialization is pending; "
+                    "legacy payload migration is not authorized"
+                )
+
             source = _assert_plain_directory_path(
                 _registry_root_before_resolution()
-                if retired_source is None
-                else retired_source
+                if retirement is None
+                else retirement.source
             )
 
             _assert_disjoint_roots(source, legacy)
@@ -205,6 +217,106 @@ def _migrate_registry_storage_offline(
             raise RegistryMigrationError(
                 "Cannot transition registry storage"
             ) from exc
+
+
+def _assert_no_legacy_registry_payload() -> None:
+    """Reject ambiguous or existing legacy storage."""
+    if _configured_registry_root() is not None:
+        raise RegistryMigrationError(
+            "Registry override prevents empty storage initialization"
+        )
+
+    for candidate in (
+        _default_windows_registry_path(),
+        _legacy_installation_registry_path(),
+    ):
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+
+        raise RegistryMigrationError(
+            f"Legacy registry exists: {candidate}; "
+            "explicit migration is required"
+        )
+
+
+def _initialize_empty_registry_storage(
+    *,
+    confirm_no_legacy_payload: bool = False,
+) -> Path:
+    """Publish a new empty registry under exclusive admission."""
+    if os.name != "nt":
+        raise RegistryMigrationError(
+            "Private registry initialization requires Windows"
+        )
+
+    if confirm_no_legacy_payload is not True:
+        raise RegistryMigrationError(
+            "Explicit empty registry initialization is required"
+        )
+
+    try:
+        _assert_no_legacy_registry_payload()
+
+        with registry_storage_transition_admission(
+            initialize_empty=True,
+        ) as (legacy, directory):
+
+            if _read_published_registry_root(directory) is not None:
+                raise RegistryMigrationError(
+                    "Registry routing is already published"
+                )
+
+            retirement = _read_legacy_retirement(legacy)
+
+            if (
+                retirement is not None
+                and retirement.source is not None
+            ):
+                raise RegistryMigrationError(
+                    "Legacy payload migration is pending"
+                )
+
+            _assert_no_legacy_registry_payload()
+
+            generation = _new_registry_generation_name()
+
+            destination = provision_private_registry_root(
+                directory / generation
+            )
+
+            inventory = inspect_registry_root_for_migration(
+                destination
+            )
+
+            if inventory.repositories:
+                raise RegistryMigrationError(
+                    "New registry generation is not empty"
+                )
+
+            _publish_legacy_retirement(
+                legacy,
+                None,
+            )
+
+            return _publish_registry_root(
+                directory,
+                generation,
+            )
+
+    except RegistryMigrationError:
+        raise
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        PrivateDirectoryError,
+    ) as exc:
+        raise RegistryMigrationError(
+            "Cannot initialize empty registry storage"
+        ) from exc
 
 
 __all__ = [

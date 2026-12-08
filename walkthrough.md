@@ -1,299 +1,174 @@
-# MCP-15-I4B — verified storage transition publication
+# MCP-15-I4C1 — EMPTY STORAGE INITIALIZATION
 
 ## IMPLEMENTATION
 
-`registry_migration_routing.py`: wydzielono `_publish_routing_record(directory, record, validator=None)` z dotychczasowego zapisu JSON do pliku tymczasowego, `flush`/`fsync`, walidacji opcjonalnej i `os.rename` w tym samym katalogu. `_publish_registry_root` zachowuje wszystkie wcześniejsze kontrole i obsługę błędów; publikuje przez helper z niezmienionym formatem `schema_version/generation`. `_read_published_registry_root`, `ROUTING_SCHEMA_VERSION` oraz publiczna migracja pozostały bez zmian.
+DIRECT_EVIDENCE: `registry_storage_transition.py` introduces a typed retirement record whose `source=None` represents empty initialization. The retirement reader validates the record and wraps admission validation failures as `RegistryMigrationError`. The empty-admission path creates absent legacy coordination directory and lock, then acquires legacy and destination exclusive locks. `registry_migration.py` adds the private `_initialize_empty_registry_storage` entry point; no runtime consumer or public export was added.
 
-`registry_storage_transition.py`: dodano walidację, odczyt i jednorazową publikację rekordu retirement w starym katalogu admission. Rekord ma dokładnie `schema_version=1`, `state='retired'`, `source=<absolutna plain ścieżka>`. Walidator wymaga istniejącego pojedynczego plain pliku i ACL bez praw mutacji dla niezaufanych. Publikacja sprawdza DACL pliku tymczasowego przed rename i ponownie odczytuje gotowy rekord. Identyczny rekord nie jest przepisywany; odmienny source jest odrzucany.
+## EMPTY_STORAGE_CONTRACT
 
-`registry_migration.py`: dodano tylko wewnętrzne `_migrate_registry_storage_offline(accept_unverified_legacy_payload=False)`. Akceptacja historycznego payloadu jest wymagana **przed** admission. Funkcja korzysta z obu exclusive locks I4A, odczytuje opublikowany routing destination, przypina źródło z retirement przy retry, sprawdza plain/disjoint source, wykonuje inventory, tworzy nową generację, używa istniejącego `_copy_registry_payload`, publikuje retirement, a dopiero potem routing destination. Nie dodano jej do `__all__`, CLI ani runtime. Nie uruchomiono produkcyjnej migracji.
+CONTRACT_PROVED by focused tests: explicit `confirm_no_legacy_payload=True` is required before storage effects; configured override and either existing legacy location block initialization; fresh initialization publishes an empty generation and a `source=null` retirement record. The no-legacy check runs before admission and again under both exclusive locks. The second check rejects a source appearing between those points.
 
-## PAYLOAD_PRESERVATION
+## LEGACY_AUTHORITY_EXCLUSION
 
-W izolowanym teście repo_id, bajty wszystkich JSON i rezultat `registry_root_payload_matches` są identyczne pomiędzy source i destination. `_snapshot(source)` przed i po jest identyczny. Test nie powiela implementacji kopiowania: używa istniejącego `_copy_registry_payload` i inventory. Kopiowanie awaryjne pozostawia source i oba routing records nieopublikowane.
+CODE_PATH_PROVED: `_read_published_registry_root(legacy)` rejects the retirement record. `_migrate_registry_storage_offline` refuses retirement with `source=None` before selecting a payload source. Existing pinned-source retirement and old-format routing records block empty initialization without rewriting their bytes.
 
-## RETIREMENT_CONTRACT
+## RETIREMENT_ERROR_CONTRACT
 
-Poprawny retirement wskazuje istniejące plain source; stary czytnik routingu odrzuca ten rekord nawet gdy legacy directory ma kanoniczną DACL. Zły schema, względny source, parent traversal, malformed JSON, hardlink, reparse point i ACE z `WRITE_DAC` są odrzucane przed publikacją nowego autorytetu. Test błędnej DACL pliku tymczasowego potwierdza odmowę **przed** rename i usunięcie temp. Powtórna publikacja identycznego source zachowuje bajty, inode i mtime; konflikt source odmawia.
-
-CONFIRMED LIMITATION: hardlink i reparse point są odrzucane przez współdzielony `_validate_lock_file`, który zgłasza `RegistryAdmissionError`. Dosłownie wskazana `_read_legacy_retirement` opakowuje `OSError`, `ValueError` i `TypeError`, ale nie ten typ; dlatego `_migrate_registry_storage_offline` przepuszcza w tych dwóch przypadkach `RegistryAdmissionError`, a pozostałe błędy rekordu jako `RegistryMigrationError`. Odmowa i brak publikacji są potwierdzone. Nie rozszerzono implementacji poza wskazany kontrakt; ta niespójność typu błędu wymaga osobnej decyzji, jeśli API miałoby gwarantować jeden typ.
-
-## PUBLICATION_ORDER
-
-Testy instrumentujące istniejące wywołania w procesie testowym potwierdzają kolejność `inventory → copy → retirement → routing`. Obie exclusive locks są utrzymywane na każdym z tych etapów. Istniejący opublikowany routing destination zatrzymuje ponowną migrację bez zmiany rekordów i liczby generacji. Legacy record w dawnym formacie `schema_version/generation` jest odrzucany bez nadpisania i bez tworzenia generacji.
+CONTRACT_PROVED: invalid retirement files, including hardlink and reparse cases, surface as `RegistryMigrationError`; for those two cases the underlying `RegistryAdmissionError` remains the cause. The retirement publisher accepts `Path | None` and verifies the committed record.
 
 ## INTERRUPTION_AND_RETRY
 
-Awaria kopiowania lub publikacji retirement nie tworzy nowego routingu; source pozostaje zachowane. Awaria publikacji destination po retirement pozostawia retirement i nieopublikowaną generację. Stary czytnik odrzuca retirement; retry tworzy **nową** generację, nie adoptuje niedokończonej. Po zmianie `CONTEXTOR_REGISTRY_DIR` retry nadal kopiuje source przypięte przez retirement. Testy nie usuwały nieopublikowanych generacji, zgodnie z istniejącą polityką migracji.
-
-## DUAL_ADMISSION_VERIFICATION
-
-Podczas inventory, copy, retirement i routing publication niezależna próba shared acquisition na obu lock files otrzymuje `LockUnavailableError`. I4A uprzednio potwierdził również konflikt między procesami na legacy lock; ten etap nie zmieniał mechanizmu blokowania ani nie powtarzał testu poza wymaganym podzbiorem.
-
-## LEGACY_READER_COMPATIBILITY
-
-`_read_published_registry_root` pozostał nietknięty. Na kanonicznym legacy directory poprawny retirement jest dla niego niepoprawnym rekordem routingu, więc odmawia. Nowy record destination zachowuje dotychczasowe klucze i schema, a stary czytnik wskazuje nową generację. Nie podłączono nowego przejścia do runtime.
+CONTRACT_PROVED: failure before retirement leaves neither authority published. Failure after retirement but before destination routing leaves an unpublished generation; retry creates another generation and publishes that one. A published route blocks repeat initialization. Active shared admission on either lock blocks exclusive initialization. Tests check both locks remain held through inventory and both publication stages.
 
 ## TEST_RESULTS
 
-```text
-.venv\Scripts\python.exe -B -m pytest -q tests/test_registry_storage_migration.py --tb=short
-19 passed in 2.74s
+DIRECT_EVIDENCE: `.venv\\Scripts\\python.exe -m pytest -q tests/test_registry_storage_transition.py tests/test_registry_storage_migration.py tests/test_registry_storage_initialization.py tests/test_registry_migration.py tests/test_registry_migration_routing.py` → **96 passed in 11.18s**. `git diff --check` reported no whitespace errors.
 
-.venv\Scripts\python.exe -B -m pytest -q tests/test_registry_migration.py tests/test_registry_migration_copy.py tests/test_registry_migration_routing.py tests/test_registry_storage_transition.py tests/test_registry_storage_migration.py --tb=short
-98 passed in 9.36s
-```
+## UNKNOWN
 
-Pierwszy przebieg nowego pliku ujawnił rzeczywisty typ `RegistryAdmissionError` dla hardlinka/reparse point (17 passed, 2 failed przez oczekiwanie `RegistryMigrationError`). Test zaktualizowano, aby wymagał dokładnego zaobserwowanego typu dla tych przypadków, nie zmieniając produkcyjnej ścieżki. Niespójność jest jawnie raportowana wyżej. Bez FULL, produkcyjnej migracji, zmian ACL, konfiguracji i restartów.
+No production storage was created or migrated. No LIVE runtime adoption was tested. The tests use isolated Windows directories and mocked system locations; they do not prove safety against a malicious concurrent replacement of filesystem ancestors, which the existing ancestor-chain checker explicitly does not guarantee.
+
+## FILES_CHANGED
+
+- `contextor/core/registry_storage_transition.py`
+- `contextor/core/registry_migration.py`
+- `tests/test_registry_storage_migration.py`
+- `tests/test_registry_storage_initialization.py`
 
 ## EXACT_DIFFS
 
-FILES_CHANGED:
+Full actual diffs follow. `walkthrough.md` is the report and is excluded from FILES_CHANGED.
 
-- `contextor/core/registry_migration_routing.py` — helper publikacji.
-- `contextor/core/registry_storage_transition.py` — retirement.
-- `contextor/core/registry_migration.py` — niepubliczna ścieżka migracji.
-- `tests/test_registry_storage_migration.py` — nowe testy przepływu i odmów.
-- `walkthrough.md` — bieżący raport, wyłączony z liczenia source/test/docs przez `AGENTS.md` 10.
-
-### FULL_DIFF: contextor/core/registry_migration_routing.py
-
-```diff
-diff --git a/contextor/core/registry_migration_routing.py b/contextor/core/registry_migration_routing.py
-index b95dbe6..c7c2b8a 100644
---- a/contextor/core/registry_migration_routing.py
-+++ b/contextor/core/registry_migration_routing.py
-@@ -8,6 +8,7 @@ import os
- import stat
- import tempfile
- import uuid
-+from collections.abc import Callable
- from pathlib import Path
+diff --git a/contextor/core/registry_migration.py b/contextor/core/registry_migration.py
+index 9865662..2168ff0 100644
+--- a/contextor/core/registry_migration.py
++++ b/contextor/core/registry_migration.py
+@@ -33,6 +33,9 @@ from contextor.core.registry_storage_transition import (
+     registry_storage_transition_admission,
+ )
+ from contextor.core.repository_storage import (
++    _configured_registry_root,
++    _default_windows_registry_path,
++    _legacy_installation_registry_path,
+     _registry_root_before_resolution,
+ )
+ from contextor.core.windows_private_directory import (
+@@ -157,14 +160,23 @@ def _migrate_registry_storage_offline(
+                     "Registry routing is already published"
+                 )
  
- from contextor.core.registry_migration_inventory import (
-@@ -146,6 +147,59 @@ def _read_published_registry_root(
-         ) from exc
+-            retired_source = _read_legacy_retirement(
++            retirement = _read_legacy_retirement(
+                 legacy
+             )
  
- 
-+def _publish_routing_record(
-+    directory: Path,
-+    record: dict,
-+    *,
-+    validator: Callable[[Path], None] | None = None,
-+) -> None:
-+    """Publish a record once using an atomic same-directory rename."""
-+    temporary: Path | None = None
-+
-+    try:
-+        payload = json.dumps(
-+            record,
-+            sort_keys=True,
-+            separators=(",", ":"),
-+        ).encode("utf-8")
-+
-+        with tempfile.NamedTemporaryFile(
-+            mode="wb",
-+            dir=directory,
-+            prefix=f".{ROUTING_FILE_NAME}.",
-+            suffix=".tmp",
-+            delete=False,
-+        ) as stream:
-+            temporary = Path(stream.name)
-+
-+            written = stream.write(payload)
-+
-+            if written != len(payload):
++            if (
++                retirement is not None
++                and retirement.source is None
++            ):
 +                raise RegistryMigrationError(
-+                    "Incomplete registry routing write"
++                    "Empty storage initialization is pending; "
++                    "legacy payload migration is not authorized"
 +                )
 +
-+            stream.flush()
-+            os.fsync(stream.fileno())
-+
-+        if validator is not None:
-+            validator(temporary)
-+
-+        os.rename(
-+            temporary,
-+            directory / ROUTING_FILE_NAME,
+             source = _assert_plain_directory_path(
+                 _registry_root_before_resolution()
+-                if retired_source is None
+-                else retired_source
++                if retirement is None
++                else retirement.source
+             )
+ 
+             _assert_disjoint_roots(source, legacy)
+@@ -207,6 +219,106 @@ def _migrate_registry_storage_offline(
+             ) from exc
+ 
+ 
++def _assert_no_legacy_registry_payload() -> None:
++    """Reject ambiguous or existing legacy storage."""
++    if _configured_registry_root() is not None:
++        raise RegistryMigrationError(
++            "Registry override prevents empty storage initialization"
 +        )
 +
-+        temporary = None
++    for candidate in (
++        _default_windows_registry_path(),
++        _legacy_installation_registry_path(),
++    ):
++        try:
++            candidate.lstat()
++        except FileNotFoundError:
++            continue
 +
-+    finally:
-+        if temporary is not None:
-+            try:
-+                temporary.unlink(missing_ok=True)
-+            except OSError:
-+                pass
-+
-+
- def _publish_registry_root(
-     directory: Path,
-     generation: str,
-@@ -162,8 +216,6 @@ def _publish_registry_root(
-             "Registry migration routing requires Windows"
-         )
- 
--    temporary: Path | None = None
--
-     try:
-         directory = _assert_plain_directory_path(
-             directory
-@@ -184,43 +236,14 @@ def _publish_registry_root(
-             generation,
-         )
- 
--        payload = json.dumps(
-+        _publish_routing_record(
-+            directory,
-             {
-                 "schema_version": ROUTING_SCHEMA_VERSION,
-                 "generation": generation,
-             },
--            sort_keys=True,
--            separators=(",", ":"),
--        ).encode("utf-8")
--
--        with tempfile.NamedTemporaryFile(
--            mode="wb",
--            dir=directory,
--            prefix=f".{ROUTING_FILE_NAME}.",
--            suffix=".tmp",
--            delete=False,
--        ) as stream:
--            temporary = Path(stream.name)
--
--            written = stream.write(payload)
--
--            if written != len(payload):
--                raise RegistryMigrationError(
--                    "Incomplete registry routing write"
--                )
--
--            stream.flush()
--            os.fsync(stream.fileno())
--
--        # On Windows, os.rename refuses an existing target.
--        # Source and target belong to the same directory.
--        os.rename(
--            temporary,
--            directory / ROUTING_FILE_NAME,
-         )
- 
--        temporary = None
--
-         return destination
- 
-     except RegistryMigrationError:
-@@ -236,10 +259,4 @@ def _publish_registry_root(
-             "Cannot publish registry routing"
-         ) from exc
- 
--    finally:
--        if temporary is not None:
--            try:
--                temporary.unlink(missing_ok=True)
--            except OSError:
--                pass
-```
-
-### FULL_DIFF: contextor/core/registry_storage_transition.py
-
-```diff
-diff --git a/contextor/core/registry_storage_transition.py b/contextor/core/registry_storage_transition.py
-index a374a73..9f69c97 100644
---- a/contextor/core/registry_storage_transition.py
-+++ b/contextor/core/registry_storage_transition.py
-@@ -3,6 +3,7 @@
- from __future__ import annotations
- 
- import os
-+import json
- from contextlib import contextmanager
- from pathlib import Path
- from typing import Iterator
-@@ -19,7 +20,13 @@ from contextor.core.registry_migration_copy import (
-     _assert_disjoint_roots,
- )
- from contextor.core.registry_migration_inventory import (
-+    RegistryMigrationError,
-     _assert_plain_directory_path,
-+    _read_stable_file,
-+)
-+from contextor.core.registry_migration_routing import (
-+    ROUTING_FILE_NAME,
-+    _publish_routing_record,
- )
- from contextor.core.shared_exclusive_lock import (
-     LockMode,
-@@ -39,6 +46,7 @@ from contextor.core.windows_user_profile import (
- 
- 
- REGISTRY_STORAGE_DIRECTORY_NAME = "registry"
-+RETIREMENT_SCHEMA_VERSION = 1
- 
- 
- def _legacy_coordination_directory() -> Path:
-@@ -70,6 +78,110 @@ def _validate_legacy_coordination_lock(path: Path) -> None:
-     _assert_filesystem_object_acl(path)
- 
- 
-+def _validate_retirement_file(path: Path) -> None:
-+    """Check integrity of a legacy coordination record."""
-+    path.lstat()
-+    _validate_lock_file(path)
-+    _assert_filesystem_object_acl(path)
-+
-+
-+def _read_legacy_retirement(
-+    directory: Path,
-+) -> Path | None:
-+    """Read the pinned migration source from a retirement record."""
-+    path = directory / ROUTING_FILE_NAME
-+
-+    try:
-+        path.lstat()
-+    except FileNotFoundError:
-+        return None
-+
-+    try:
-+        _validate_retirement_file(path)
-+
-+        record = json.loads(
-+            _read_stable_file(path)
++        raise RegistryMigrationError(
++            f"Legacy registry exists: {candidate}; "
++            "explicit migration is required"
 +        )
 +
-+        if (
-+            not isinstance(record, dict)
-+            or set(record) != {
-+                "schema_version",
-+                "state",
-+                "source",
-+            }
-+            or type(record["schema_version"]) is not int
-+            or record["schema_version"]
-+            != RETIREMENT_SCHEMA_VERSION
-+            or record["state"] != "retired"
-+            or not isinstance(record["source"], str)
-+            or not record["source"]
-+        ):
-+            raise RegistryMigrationError(
-+                "Unsupported legacy routing record; "
-+                "storage transition cannot continue"
++
++def _initialize_empty_registry_storage(
++    *,
++    confirm_no_legacy_payload: bool = False,
++) -> Path:
++    """Publish a new empty registry under exclusive admission."""
++    if os.name != "nt":
++        raise RegistryMigrationError(
++            "Private registry initialization requires Windows"
++        )
++
++    if confirm_no_legacy_payload is not True:
++        raise RegistryMigrationError(
++            "Explicit empty registry initialization is required"
++        )
++
++    try:
++        _assert_no_legacy_registry_payload()
++
++        with registry_storage_transition_admission(
++            initialize_empty=True,
++        ) as (legacy, directory):
++
++            if _read_published_registry_root(directory) is not None:
++                raise RegistryMigrationError(
++                    "Registry routing is already published"
++                )
++
++            retirement = _read_legacy_retirement(legacy)
++
++            if (
++                retirement is not None
++                and retirement.source is not None
++            ):
++                raise RegistryMigrationError(
++                    "Legacy payload migration is pending"
++                )
++
++            _assert_no_legacy_registry_payload()
++
++            generation = _new_registry_generation_name()
++
++            destination = provision_private_registry_root(
++                directory / generation
 +            )
 +
-+        source = Path(record["source"])
-+
-+        if (
-+            not source.is_absolute()
-+            or ".." in source.parts
-+        ):
-+            raise RegistryMigrationError(
-+                "Invalid retirement source path"
++            inventory = inspect_registry_root_for_migration(
++                destination
 +            )
 +
-+        return source
++            if inventory.repositories:
++                raise RegistryMigrationError(
++                    "New registry generation is not empty"
++                )
++
++            _publish_legacy_retirement(
++                legacy,
++                None,
++            )
++
++            return _publish_registry_root(
++                directory,
++                generation,
++            )
 +
 +    except RegistryMigrationError:
 +        raise
@@ -302,166 +177,285 @@ index a374a73..9f69c97 100644
 +        OSError,
 +        ValueError,
 +        TypeError,
++        PrivateDirectoryError,
 +    ) as exc:
 +        raise RegistryMigrationError(
-+            "Cannot read legacy retirement record"
++            "Cannot initialize empty registry storage"
 +        ) from exc
-+
-+
-+def _publish_legacy_retirement(
-+    directory: Path,
-+    source: Path,
-+) -> None:
-+    """Retire the old authority without replacing existing routing.
-+
-+    Requires exclusive admission in both storage locations.
-+    """
-+    source = _assert_plain_directory_path(source)
-+
-+    existing = _read_legacy_retirement(directory)
-+
-+    if existing is not None:
-+        if existing != source:
-+            raise RegistryMigrationError(
-+                "Retirement source conflicts with migration source"
-+            )
-+        return
-+
-+    _publish_routing_record(
-+        directory,
-+        {
-+            "schema_version": RETIREMENT_SCHEMA_VERSION,
-+            "state": "retired",
-+            "source": str(source),
-+        },
-+        validator=_validate_retirement_file,
-+    )
-+
-+    if _read_legacy_retirement(directory) != source:
-+        raise RegistryMigrationError(
-+            "Legacy retirement publication verification failed"
-+        )
-+
-+
- def provision_registry_storage_directory() -> Path:
-     """Provision the new private registry coordination directory."""
-     return ensure_private_directory(
-```
-
-### FULL_DIFF: contextor/core/registry_migration.py
-
-```diff
-diff --git a/contextor/core/registry_migration.py b/contextor/core/registry_migration.py
-index 8e5d023..9865662 100644
---- a/contextor/core/registry_migration.py
-+++ b/contextor/core/registry_migration.py
-@@ -27,6 +27,11 @@ from contextor.core.registry_migration_routing import (
- from contextor.core.registry_root_inventory import (
-     inspect_registry_root_for_migration,
- )
-+from contextor.core.registry_storage_transition import (
-+    _publish_legacy_retirement,
-+    _read_legacy_retirement,
-+    registry_storage_transition_admission,
-+)
- from contextor.core.repository_storage import (
-     _registry_root_before_resolution,
- )
-@@ -126,6 +131,82 @@ def migrate_registry_offline(
-             ) from exc
- 
- 
-+def _migrate_registry_storage_offline(
-+    *,
-+    accept_unverified_legacy_payload: bool = False,
-+) -> Path:
-+    """Transition an unpublished legacy registry to private storage."""
-+    if os.name != "nt":
-+        raise RegistryMigrationError(
-+            "Offline registry migration requires Windows"
-+        )
-+
-+    if accept_unverified_legacy_payload is not True:
-+        raise RegistryMigrationError(
-+            "Historical registry authenticity is unverified; "
-+            "explicit legacy payload acceptance is required"
-+        )
-+
-+    with registry_storage_transition_admission() as (
-+        legacy,
-+        directory,
-+    ):
-+        try:
-+            if _read_published_registry_root(directory) is not None:
-+                raise RegistryMigrationError(
-+                    "Registry routing is already published"
-+                )
-+
-+            retired_source = _read_legacy_retirement(
-+                legacy
-+            )
-+
-+            source = _assert_plain_directory_path(
-+                _registry_root_before_resolution()
-+                if retired_source is None
-+                else retired_source
-+            )
-+
-+            _assert_disjoint_roots(source, legacy)
-+            _assert_disjoint_roots(source, directory)
-+
-+            inspect_registry_root_for_migration(source)
-+
-+            generation = _new_registry_generation_name()
-+
-+            destination = provision_private_registry_root(
-+                directory / generation
-+            )
-+
-+            _copy_registry_payload(
-+                source,
-+                destination,
-+            )
-+
-+            _publish_legacy_retirement(
-+                legacy,
-+                source,
-+            )
-+
-+            return _publish_registry_root(
-+                directory,
-+                generation,
-+            )
-+
-+        except RegistryMigrationError:
-+            raise
-+
-+        except (
-+            OSError,
-+            ValueError,
-+            TypeError,
-+            PrivateDirectoryError,
-+        ) as exc:
-+            raise RegistryMigrationError(
-+                "Cannot transition registry storage"
-+            ) from exc
 +
 +
  __all__ = [
      "migrate_registry_offline",
  ]
-```
-
-### FULL_DIFF: tests/test_registry_storage_migration.py
-
-```diff
+diff --git a/contextor/core/registry_storage_transition.py b/contextor/core/registry_storage_transition.py
+index 9f69c97..0c35deb 100644
+--- a/contextor/core/registry_storage_transition.py
++++ b/contextor/core/registry_storage_transition.py
+@@ -5,10 +5,12 @@ from __future__ import annotations
+ import os
+ import json
+ from contextlib import contextmanager
++from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Iterator
+ 
+ from contextor.core.registry_admission import (
++    ADMISSION_LOCK_NAME,
+     RegistryAdmissionError,
+     _registry_admission_at,
+     _validate_lock_file,
+@@ -49,21 +51,57 @@ REGISTRY_STORAGE_DIRECTORY_NAME = "registry"
+ RETIREMENT_SCHEMA_VERSION = 1
+ 
+ 
+-def _legacy_coordination_directory() -> Path:
+-    """Locate existing legacy coordination without adopting storage."""
++@dataclass(frozen=True)
++class _LegacyRetirement:
++    source: Path | None
++
++
++def _legacy_coordination_directory(
++    *,
++    allow_creation: bool = False,
++) -> Path:
++    """Locate legacy coordination without adopting its payload."""
+     profile = _assert_storage_ancestor_chain(
+         current_windows_user_profile()
+     )
+ 
+-    directory = _assert_plain_directory_path(
+-        profile / ADMISSION_DIRECTORY_NAME
+-    )
++    directory = profile / ADMISSION_DIRECTORY_NAME
++
++    if allow_creation:
++        try:
++            directory.lstat()
++        except FileNotFoundError:
++            directory = ensure_private_directory(
++                profile,
++                ADMISSION_DIRECTORY_NAME,
++                allow_system_owner=True,
++            )
++
++    directory = _assert_plain_directory_path(directory)
+ 
+     _assert_trusted_parent_acl(directory)
+ 
+     return directory
+ 
+ 
++def _ensure_legacy_coordination_lock(
++    directory: Path,
++) -> None:
++    """Create an absent coordination lock without replacing it."""
++    path = directory / ADMISSION_LOCK_NAME
++
++    try:
++        path.lstat()
++    except FileNotFoundError:
++        try:
++            with path.open("xb"):
++                pass
++        except FileExistsError:
++            pass
++
++    _validate_legacy_coordination_lock(path)
++
++
+ def _validate_legacy_coordination_lock(path: Path) -> None:
+     """Require an existing plain lock protected against mutation."""
+     try:
+@@ -80,14 +118,19 @@ def _validate_legacy_coordination_lock(path: Path) -> None:
+ 
+ def _validate_retirement_file(path: Path) -> None:
+     """Check integrity of a legacy coordination record."""
+-    path.lstat()
+-    _validate_lock_file(path)
+-    _assert_filesystem_object_acl(path)
++    try:
++        path.lstat()
++        _validate_lock_file(path)
++        _assert_filesystem_object_acl(path)
++    except RegistryAdmissionError as exc:
++        raise RegistryMigrationError(
++            "Invalid legacy retirement file"
++        ) from exc
+ 
+ 
+ def _read_legacy_retirement(
+     directory: Path,
+-) -> Path | None:
++) -> _LegacyRetirement | None:
+     """Read the pinned migration source from a retirement record."""
+     path = directory / ROUTING_FILE_NAME
+ 
+@@ -114,14 +157,22 @@ def _read_legacy_retirement(
+             or record["schema_version"]
+             != RETIREMENT_SCHEMA_VERSION
+             or record["state"] != "retired"
+-            or not isinstance(record["source"], str)
+-            or not record["source"]
++            or (
++                record["source"] is not None
++                and (
++                    not isinstance(record["source"], str)
++                    or not record["source"]
++                )
++            )
+         ):
+             raise RegistryMigrationError(
+                 "Unsupported legacy routing record; "
+                 "storage transition cannot continue"
+             )
+ 
++        if record["source"] is None:
++            return _LegacyRetirement(source=None)
++
+         source = Path(record["source"])
+ 
+         if (
+@@ -132,7 +183,7 @@ def _read_legacy_retirement(
+                 "Invalid retirement source path"
+             )
+ 
+-        return source
++        return _LegacyRetirement(source=source)
+ 
+     except RegistryMigrationError:
+         raise
+@@ -149,18 +200,18 @@ def _read_legacy_retirement(
+ 
+ def _publish_legacy_retirement(
+     directory: Path,
+-    source: Path,
++    source: Path | None,
+ ) -> None:
+-    """Retire the old authority without replacing existing routing.
++    """Retire the old authority under both exclusive locks."""
++    if source is not None:
++        source = _assert_plain_directory_path(source)
+ 
+-    Requires exclusive admission in both storage locations.
+-    """
+-    source = _assert_plain_directory_path(source)
++    expected = _LegacyRetirement(source=source)
+ 
+     existing = _read_legacy_retirement(directory)
+ 
+     if existing is not None:
+-        if existing != source:
++        if existing != expected:
+             raise RegistryMigrationError(
+                 "Retirement source conflicts with migration source"
+             )
+@@ -171,12 +222,16 @@ def _publish_legacy_retirement(
+         {
+             "schema_version": RETIREMENT_SCHEMA_VERSION,
+             "state": "retired",
+-            "source": str(source),
++            "source": (
++                str(source)
++                if source is not None
++                else None
++            ),
+         },
+         validator=_validate_retirement_file,
+     )
+ 
+-    if _read_legacy_retirement(directory) != source:
++    if _read_legacy_retirement(directory) != expected:
+         raise RegistryMigrationError(
+             "Legacy retirement publication verification failed"
+         )
+@@ -192,6 +247,8 @@ def provision_registry_storage_directory() -> Path:
+ 
+ @contextmanager
+ def registry_storage_transition_admission(
++    *,
++    initialize_empty: bool = False,
+ ) -> Iterator[tuple[Path, Path]]:
+     """Hold both exclusive locks during a storage transition.
+ 
+@@ -203,7 +260,12 @@ def registry_storage_transition_admission(
+             "Registry storage transition requires Windows"
+         )
+ 
+-    legacy = _legacy_coordination_directory()
++    legacy = _legacy_coordination_directory(
++        allow_creation=initialize_empty,
++    )
++
++    if initialize_empty:
++        _ensure_legacy_coordination_lock(legacy)
+ 
+     with _registry_admission_at(
+         legacy,
 diff --git a/tests/test_registry_storage_migration.py b/tests/test_registry_storage_migration.py
-new file mode 100644
-index 0000000..e50cbe9
---- /dev/null
+index e50cbe9..8ceab3c 100644
+--- a/tests/test_registry_storage_migration.py
 +++ b/tests/test_registry_storage_migration.py
-@@ -0,0 +1,420 @@
-+"""Verified retirement and publication in an isolated storage domain."""
+@@ -116,7 +116,7 @@ def test_migration_preserves_identifiers_bytes_and_source(domain):
+         inspect_registry_root_for_migration(source),
+         inspect_registry_root_for_migration(destination),
+     )
+-    assert transition._read_legacy_retirement(legacy) == source
++    assert transition._read_legacy_retirement(legacy).source == source
+     assert routing._read_published_registry_root(coordination) == destination
+     assert destination.parent.parent == coordination
+ 
+@@ -125,7 +125,7 @@ def test_legacy_reader_rejects_valid_retirement_with_canonical_acl(domain):
+     source, legacy, _ = domain
+     with transition.registry_storage_transition_admission():
+         transition._publish_legacy_retirement(legacy, source)
+-    assert transition._read_legacy_retirement(legacy) == source
++    assert transition._read_legacy_retirement(legacy).source == source
+     with pytest.raises(RegistryMigrationError):
+         routing._read_published_registry_root(legacy)
+ 
+@@ -197,7 +197,7 @@ def test_routing_failure_after_retirement_retries_new_generation(
+     coordination = _coordination(private_root)
+     abandoned = _generation_names(coordination)
+     assert len(abandoned) == 1
+-    assert transition._read_legacy_retirement(legacy) == source
++    assert transition._read_legacy_retirement(legacy).source == source
+     assert not _record(coordination).exists()
+     with pytest.raises(RegistryMigrationError):
+         routing._read_published_registry_root(legacy)
+@@ -220,7 +220,7 @@ def test_retirement_pins_source_despite_changed_override(
+     monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(alternate))
+     destination = _migrate()
+     assert _snapshot(destination) == _snapshot(source)
+-    assert transition._read_legacy_retirement(legacy) == source
++    assert transition._read_legacy_retirement(legacy).source == source
+     assert routing._read_published_registry_root(
+         _coordination(private_root)
+     ) == destination
+@@ -318,13 +318,10 @@ def test_invalid_retirement_fails_before_new_authority(
+             str(path), security.DACL_SECURITY_INFORMATION, descriptor
+         )
+ 
+-    expected_error = (
+-        RegistryAdmissionError
+-        if invalid in ("hardlink", "reparse")
+-        else RegistryMigrationError
+-    )
+-    with pytest.raises(expected_error):
++    with pytest.raises(RegistryMigrationError) as error:
+         _migrate()
++    if invalid in ("hardlink", "reparse"):
++        assert isinstance(error.value.__cause__, RegistryAdmissionError)
+     assert not _record(_coordination(private_root)).exists()
+     assert _generation_names(_coordination(private_root)) == set()
+ 
+diff --git a/tests/test_registry_storage_initialization.py b/tests/test_registry_storage_initialization.py
+new file mode 100644
+index 0000000..17f78ab
+--- /dev/null
++++ b/tests/test_registry_storage_initialization.py
+@@ -0,0 +1,241 @@
++"""Empty private registry initialization in an isolated Windows domain."""
 +
 +import json
 +import os
@@ -474,18 +468,11 @@ index 0000000..e50cbe9
 +from contextor.core import windows_private_storage as storage
 +from contextor.core.registry_admission import (
 +    ADMISSION_LOCK_NAME,
-+    RegistryAdmissionError,
++    RegistryAdmissionUnavailableError,
 +)
-+from contextor.core.registry_admission_directory import (
-+    ADMISSION_DIRECTORY_NAME,
-+)
-+from contextor.core.registry_migration_inventory import (
-+    RegistryMigrationError,
-+)
-+from contextor.core.registry_root_inventory import (
-+    inspect_registry_root_for_migration,
-+    registry_root_payload_matches,
-+)
++from contextor.core.registry_admission_directory import ADMISSION_DIRECTORY_NAME
++from contextor.core.registry_migration_inventory import RegistryMigrationError
++from contextor.core.registry_root_inventory import inspect_registry_root_for_migration
 +from contextor.core.shared_exclusive_lock import (
 +    LockMode,
 +    LockUnavailableError,
@@ -494,15 +481,11 @@ index 0000000..e50cbe9
 +from contextor.core.windows_private_directory import (
 +    _current_token_user_sid,
 +    _private_directory_sddl,
-+    ensure_private_directory,
++    validate_private_directory,
 +)
-+from tests.test_registry_migration import _create_identity, _snapshot
 +
 +
-+pytestmark = pytest.mark.skipif(
-+    os.name != "nt",
-+    reason="Requires native Windows registry migration",
-+)
++pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows storage")
 +
 +
 +@pytest.fixture
@@ -516,375 +499,200 @@ index 0000000..e50cbe9
 +    security.SetFileSecurity(
 +        str(tmp_path), security.DACL_SECURITY_INFORMATION, descriptor
 +    )
-+    legacy = ensure_private_directory(tmp_path, ADMISSION_DIRECTORY_NAME)
-+    (legacy / ADMISSION_LOCK_NAME).write_bytes(b"legacy admission")
-+    private_root = ensure_private_directory(tmp_path, "isolated-private")
-+    source = tmp_path / "source"
-+    source.mkdir()
-+    _create_identity(source, tmp_path / "analyzed-repository")
-+
-+    monkeypatch.setattr(
-+        transition, "current_windows_user_profile", lambda: tmp_path
-+    )
-+    monkeypatch.setattr(
-+        storage, "_assert_existing_ancestor_acl", lambda ancestor: None
-+    )
-+    monkeypatch.setattr(
-+        transition, "provision_private_storage", lambda: private_root
-+    )
-+    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(source))
-+
-+    return source, legacy, private_root
++    monkeypatch.setattr(transition, "current_windows_user_profile", lambda: tmp_path)
++    monkeypatch.setattr(storage, "windows_application_data_directory", lambda: tmp_path)
++    monkeypatch.setattr(storage, "_assert_existing_ancestor_acl", lambda _: None)
++    monkeypatch.setattr(migration, "_default_windows_registry_path", lambda: tmp_path / "default-registry")
++    monkeypatch.setattr(migration, "_legacy_installation_registry_path", lambda: tmp_path / "installation-registry")
++    monkeypatch.delenv("CONTEXTOR_REGISTRY_DIR", raising=False)
++    return tmp_path
 +
 +
-+def _coordination(private_root):
-+    return private_root / transition.REGISTRY_STORAGE_DIRECTORY_NAME
-+
-+
-+def _record(directory):
-+    return directory / routing.ROUTING_FILE_NAME
-+
-+
-+def _generation_names(directory):
-+    return {
-+        item.name
-+        for item in directory.iterdir()
-+        if routing._generation_name_is_valid(item.name)
-+    }
-+
-+
-+def _migrate():
-+    return migration._migrate_registry_storage_offline(
-+        accept_unverified_legacy_payload=True
++def _initialize():
++    return migration._initialize_empty_registry_storage(
++        confirm_no_legacy_payload=True
 +    )
 +
 +
-+def test_migration_preserves_identifiers_bytes_and_source(domain):
-+    source, legacy, private_root = domain
-+    before = _snapshot(source)
-+    identities = [
-+        item.identity.repo_id
-+        for item in inspect_registry_root_for_migration(source).repositories
-+    ]
++def _legacy(profile):
++    return profile / ADMISSION_DIRECTORY_NAME
 +
-+    destination = _migrate()
-+    coordination = _coordination(private_root)
-+    assert _snapshot(source) == before
-+    assert _snapshot(destination) == before
-+    assert [
-+        item.identity.repo_id
-+        for item in inspect_registry_root_for_migration(destination).repositories
-+    ] == identities
-+    assert registry_root_payload_matches(
-+        inspect_registry_root_for_migration(source),
-+        inspect_registry_root_for_migration(destination),
-+    )
-+    assert transition._read_legacy_retirement(legacy) == source
++
++def _coordination(profile):
++    return storage.private_storage_path() / transition.REGISTRY_STORAGE_DIRECTORY_NAME
++
++
++def test_explicit_confirmation_precedes_all_effects(domain):
++    with pytest.raises(RegistryMigrationError, match="Explicit"):
++        migration._initialize_empty_registry_storage()
++    assert not _legacy(domain).exists()
++    assert not (domain / storage.APPLICATION_DIRECTORY_NAME).exists()
++
++
++def test_fresh_empty_registry_creates_coordination_and_null_retirement(domain):
++    destination = _initialize()
++    legacy = _legacy(domain)
++    coordination = _coordination(domain)
++    assert validate_private_directory(legacy) == legacy
++    assert (legacy / ADMISSION_LOCK_NAME).is_file()
++    assert validate_private_directory(storage.private_storage_path()) == storage.private_storage_path()
++    assert inspect_registry_root_for_migration(destination).repositories == ()
++    assert transition._read_legacy_retirement(legacy).source is None
++    assert json.loads((legacy / routing.ROUTING_FILE_NAME).read_text(encoding="utf-8"))["source"] is None
 +    assert routing._read_published_registry_root(coordination) == destination
-+    assert destination.parent.parent == coordination
-+
-+
-+def test_legacy_reader_rejects_valid_retirement_with_canonical_acl(domain):
-+    source, legacy, _ = domain
-+    with transition.registry_storage_transition_admission():
-+        transition._publish_legacy_retirement(legacy, source)
-+    assert transition._read_legacy_retirement(legacy) == source
 +    with pytest.raises(RegistryMigrationError):
 +        routing._read_published_registry_root(legacy)
++    with pytest.raises(RegistryMigrationError, match="already published"):
++        _initialize()
 +
 +
-+def test_explicit_acceptance_required_before_admission(
-+    domain, monkeypatch
-+):
-+    source, legacy, private_root = domain
-+    monkeypatch.setattr(
-+        migration,
-+        "registry_storage_transition_admission",
-+        lambda: pytest.fail("admission must not start"),
-+    )
-+    with pytest.raises(RegistryMigrationError, match="explicit"):
-+        migration._migrate_registry_storage_offline()
-+    assert _record(legacy).exists() is False
-+    assert not _coordination(private_root).exists()
-+    assert source.is_dir()
++@pytest.mark.parametrize("candidate", ("default-registry", "installation-registry"))
++def test_existing_legacy_location_blocks_without_side_effects(domain, candidate):
++    (domain / candidate).mkdir()
++    with pytest.raises(RegistryMigrationError, match="Legacy registry exists"):
++        _initialize()
++    assert not _legacy(domain).exists()
++    assert not _coordination(domain).exists()
 +
 +
-+def test_copy_failure_leaves_source_and_both_records_unpublished(
-+    domain, monkeypatch
-+):
-+    source, legacy, private_root = domain
-+    before = _snapshot(source)
-+
-+    def fail_copy(*_):
-+        raise RegistryMigrationError("copy failed")
-+
-+    monkeypatch.setattr(migration, "_copy_registry_payload", fail_copy)
-+    with pytest.raises(RegistryMigrationError, match="copy failed"):
-+        _migrate()
-+    assert _snapshot(source) == before
-+    assert not _record(legacy).exists()
-+    assert not _record(_coordination(private_root)).exists()
++def test_configured_override_blocks_without_side_effects(domain, monkeypatch):
++    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(domain / "override"))
++    with pytest.raises(RegistryMigrationError, match="override"):
++        _initialize()
++    assert not _legacy(domain).exists()
 +
 +
-+def test_retirement_publication_failure_prevents_new_routing(
-+    domain, monkeypatch
-+):
-+    source, legacy, private_root = domain
-+    before = _snapshot(source)
-+
-+    def fail_retirement(*_):
-+        raise RegistryMigrationError("retirement failed")
-+
-+    monkeypatch.setattr(
-+        migration, "_publish_legacy_retirement", fail_retirement
-+    )
-+    with pytest.raises(RegistryMigrationError, match="retirement failed"):
-+        _migrate()
-+    assert _snapshot(source) == before
-+    assert not _record(legacy).exists()
-+    assert not _record(_coordination(private_root)).exists()
++def test_existing_pinned_retirement_blocks_without_rewriting(domain):
++    source = domain / "legacy-source"
++    source.mkdir()
++    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
++        transition._publish_legacy_retirement(legacy, source)
++    record = legacy / routing.ROUTING_FILE_NAME
++    before = record.read_bytes()
++    with pytest.raises(RegistryMigrationError, match="pending"):
++        _initialize()
++    assert record.read_bytes() == before
 +
 +
-+def test_routing_failure_after_retirement_retries_new_generation(
-+    domain, monkeypatch
-+):
-+    source, legacy, private_root = domain
++def test_old_routing_format_blocks_without_rewriting(domain):
++    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
++        record = legacy / routing.ROUTING_FILE_NAME
++        record.write_text(json.dumps({
++            "schema_version": routing.ROUTING_SCHEMA_VERSION,
++            "generation": routing._new_registry_generation_name(),
++        }), encoding="utf-8")
++    before = record.read_bytes()
++    with pytest.raises(RegistryMigrationError):
++        _initialize()
++    assert record.read_bytes() == before
++
++
++def test_payload_migration_rejects_null_retirement(domain):
++    _initialize()
++    with pytest.raises(RegistryMigrationError, match="already published"):
++        migration._migrate_registry_storage_offline(
++            accept_unverified_legacy_payload=True
++        )
++    # A retirement-only state can occur after interrupted publication.
++    (_coordination(domain) / routing.ROUTING_FILE_NAME).unlink()
++    with pytest.raises(RegistryMigrationError, match="Empty storage initialization"):
++        migration._migrate_registry_storage_offline(
++            accept_unverified_legacy_payload=True
++        )
++
++
++def test_legacy_shared_lock_blocks_initialization(domain):
++    with transition.registry_storage_transition_admission(initialize_empty=True) as (legacy, _):
++        pass
++    with acquire_file_lock(legacy / ADMISSION_LOCK_NAME, LockMode.SHARED):
++        with pytest.raises(RegistryAdmissionUnavailableError):
++            _initialize()
++    assert transition._read_legacy_retirement(legacy) is None
++
++
++def test_destination_shared_lock_blocks_initialization(domain):
++    with transition.registry_storage_transition_admission(initialize_empty=True) as (_, directory):
++        pass
++    with acquire_file_lock(directory / ADMISSION_LOCK_NAME, LockMode.SHARED):
++        with pytest.raises(RegistryAdmissionUnavailableError):
++            _initialize()
++    assert routing._read_published_registry_root(directory) is None
++
++
++def test_legacy_source_appearing_after_first_check_blocks(domain, monkeypatch):
++    original = migration._assert_no_legacy_registry_payload
++    checks = 0
++
++    def check():
++        nonlocal checks
++        checks += 1
++        if checks == 2:
++            (domain / "default-registry").mkdir()
++        return original()
++
++    monkeypatch.setattr(migration, "_assert_no_legacy_registry_payload", check)
++    with pytest.raises(RegistryMigrationError, match="Legacy registry exists"):
++        _initialize()
++    assert checks == 2
++    assert transition._read_legacy_retirement(_legacy(domain)) is None
++    assert routing._read_published_registry_root(_coordination(domain)) is None
++
++
++def test_failure_after_retirement_retries_new_generation(domain, monkeypatch):
 +    original = migration._publish_registry_root
 +
-+    def fail_once(*_):
-+        raise RegistryMigrationError("routing failed")
++    def fail(*_):
++        raise RegistryMigrationError("publication interrupted")
 +
-+    monkeypatch.setattr(migration, "_publish_registry_root", fail_once)
-+    with pytest.raises(RegistryMigrationError, match="routing failed"):
-+        _migrate()
-+    coordination = _coordination(private_root)
-+    abandoned = _generation_names(coordination)
++    monkeypatch.setattr(migration, "_publish_registry_root", fail)
++    with pytest.raises(RegistryMigrationError, match="publication interrupted"):
++        _initialize()
++    directory = _coordination(domain)
++    abandoned = {p.name for p in directory.iterdir() if routing._generation_name_is_valid(p.name)}
 +    assert len(abandoned) == 1
-+    assert transition._read_legacy_retirement(legacy) == source
-+    assert not _record(coordination).exists()
-+    with pytest.raises(RegistryMigrationError):
-+        routing._read_published_registry_root(legacy)
-+
++    assert transition._read_legacy_retirement(_legacy(domain)).source is None
 +    monkeypatch.setattr(migration, "_publish_registry_root", original)
-+    destination = _migrate()
++    destination = _initialize()
 +    assert destination.parent.name not in abandoned
-+    assert len(_generation_names(coordination)) == 2
-+    assert _snapshot(destination) == _snapshot(source)
 +
 +
-+def test_retirement_pins_source_despite_changed_override(
-+    domain, monkeypatch, tmp_path
-+):
-+    source, legacy, private_root = domain
-+    with transition.registry_storage_transition_admission():
-+        transition._publish_legacy_retirement(legacy, source)
-+    alternate = tmp_path / "alternate-source"
-+    alternate.mkdir()
-+    monkeypatch.setenv("CONTEXTOR_REGISTRY_DIR", str(alternate))
-+    destination = _migrate()
-+    assert _snapshot(destination) == _snapshot(source)
-+    assert transition._read_legacy_retirement(legacy) == source
-+    assert routing._read_published_registry_root(
-+        _coordination(private_root)
-+    ) == destination
++def test_failure_before_retirement_does_not_publish_authority(domain, monkeypatch):
++    def fail(*_):
++        raise RegistryMigrationError("inventory interrupted")
++
++    monkeypatch.setattr(migration, "inspect_registry_root_for_migration", fail)
++    with pytest.raises(RegistryMigrationError, match="inventory interrupted"):
++        _initialize()
++    assert transition._read_legacy_retirement(_legacy(domain)) is None
++    assert routing._read_published_registry_root(_coordination(domain)) is None
 +
 +
-+def test_published_destination_prevents_repeat_without_changes(domain):
-+    source, legacy, private_root = domain
-+    destination = _migrate()
-+    coordination = _coordination(private_root)
-+    records_before = (
-+        _record(legacy).read_bytes(),
-+        _record(coordination).read_bytes(),
-+        _generation_names(coordination),
-+    )
-+    with pytest.raises(RegistryMigrationError, match="already published"):
-+        _migrate()
-+    assert records_before == (
-+        _record(legacy).read_bytes(),
-+        _record(coordination).read_bytes(),
-+        _generation_names(coordination),
-+    )
-+    assert routing._read_published_registry_root(coordination) == destination
-+    assert source.is_dir()
-+
-+
-+def test_old_format_legacy_routing_fails_without_overwrite(domain):
-+    _, legacy, private_root = domain
-+    old = {
-+        "schema_version": routing.ROUTING_SCHEMA_VERSION,
-+        "generation": routing._new_registry_generation_name(),
-+    }
-+    _record(legacy).write_bytes(json.dumps(old).encode("utf-8"))
-+    before = _record(legacy).read_bytes()
-+    with pytest.raises(RegistryMigrationError):
-+        _migrate()
-+    assert _record(legacy).read_bytes() == before
-+    assert _generation_names(_coordination(private_root)) == set()
-+
-+
-+@pytest.mark.parametrize(
-+    "invalid",
-+    ("schema", "relative", "traversal", "json", "hardlink", "reparse", "acl"),
-+)
-+def test_invalid_retirement_fails_before_new_authority(
-+    domain, invalid
-+):
-+    import ntsecuritycon
-+    import win32security as security
-+
-+    source, legacy, private_root = domain
-+    path = _record(legacy)
-+    record = {
-+        "schema_version": transition.RETIREMENT_SCHEMA_VERSION,
-+        "state": "retired",
-+        "source": str(source),
-+    }
-+    if invalid == "schema":
-+        record["schema_version"] += 1
-+    elif invalid == "relative":
-+        record["source"] = "relative-source"
-+    elif invalid == "traversal":
-+        record["source"] = str(source / ".." / "source")
-+    if invalid == "json":
-+        data = b"not JSON"
-+    else:
-+        data = json.dumps(record).encode("utf-8")
-+
-+    if invalid in ("hardlink", "reparse"):
-+        original = legacy / "original"
-+        original.write_bytes(data)
-+        if invalid == "hardlink":
-+            os.link(original, path)
-+        else:
-+            try:
-+                path.symlink_to(original)
-+            except OSError as exc:
-+                pytest.skip(f"Cannot create a test reparse point: {exc}")
-+    else:
-+        path.write_bytes(data)
-+
-+    if invalid == "acl":
-+        descriptor = security.GetFileSecurity(
-+            str(path),
-+            security.OWNER_SECURITY_INFORMATION
-+            | security.DACL_SECURITY_INFORMATION,
-+        )
-+        acl = descriptor.GetSecurityDescriptorDacl()
-+        acl.AddAccessAllowedAce(
-+            security.ACL_REVISION,
-+            ntsecuritycon.WRITE_DAC,
-+            security.CreateWellKnownSid(security.WinWorldSid),
-+        )
-+        descriptor.SetSecurityDescriptorDacl(True, acl, False)
-+        security.SetFileSecurity(
-+            str(path), security.DACL_SECURITY_INFORMATION, descriptor
-+        )
-+
-+    expected_error = (
-+        RegistryAdmissionError
-+        if invalid in ("hardlink", "reparse")
-+        else RegistryMigrationError
-+    )
-+    with pytest.raises(expected_error):
-+        _migrate()
-+    assert not _record(_coordination(private_root)).exists()
-+    assert _generation_names(_coordination(private_root)) == set()
-+
-+
-+def test_temporary_retirement_file_with_bad_dacl_fails_before_rename(
-+    domain, monkeypatch
-+):
-+    import ntsecuritycon
-+    import win32security as security
-+
-+    source, legacy, private_root = domain
-+    original = transition._validate_retirement_file
-+
-+    def invalidate_temporary(path):
-+        if path.name.endswith(".tmp"):
-+            descriptor = security.GetFileSecurity(
-+                str(path),
-+                security.OWNER_SECURITY_INFORMATION
-+                | security.DACL_SECURITY_INFORMATION,
-+            )
-+            acl = descriptor.GetSecurityDescriptorDacl()
-+            acl.AddAccessAllowedAce(
-+                security.ACL_REVISION,
-+                ntsecuritycon.WRITE_DAC,
-+                security.CreateWellKnownSid(security.WinWorldSid),
-+            )
-+            descriptor.SetSecurityDescriptorDacl(True, acl, False)
-+            security.SetFileSecurity(
-+                str(path), security.DACL_SECURITY_INFORMATION, descriptor
-+            )
-+        original(path)
-+
-+    monkeypatch.setattr(
-+        transition, "_validate_retirement_file", invalidate_temporary
-+    )
-+    with pytest.raises(RegistryMigrationError):
-+        _migrate()
-+    assert not _record(legacy).exists()
-+    assert not _record(_coordination(private_root)).exists()
-+    assert not list(legacy.glob(".*.tmp"))
-+    assert source.is_dir()
-+
-+
-+def test_both_exclusive_locks_held_through_all_stages(
-+    domain, monkeypatch
-+):
-+    _, legacy, private_root = domain
++def test_both_locks_held_during_inventory_and_publication(domain, monkeypatch):
 +    stages = []
 +
 +    def check(stage):
-+        coordination = _coordination(private_root)
-+        for directory in (legacy, coordination):
++        for directory in (_legacy(domain), _coordination(domain)):
 +            with pytest.raises(LockUnavailableError):
-+                with acquire_file_lock(
-+                    directory / ADMISSION_LOCK_NAME, LockMode.SHARED
-+                ):
-+                    pytest.fail(f"{stage}: shared lock was admitted")
++                with acquire_file_lock(directory / ADMISSION_LOCK_NAME, LockMode.SHARED):
++                    pytest.fail("shared admission acquired during " + stage)
 +        stages.append(stage)
 +
-+    for symbol, stage in (
-+        ("inspect_registry_root_for_migration", "inventory"),
-+        ("_copy_registry_payload", "copy"),
-+        ("_publish_legacy_retirement", "retirement"),
-+        ("_publish_registry_root", "routing"),
++    for symbol in (
++        "inspect_registry_root_for_migration",
++        "_publish_legacy_retirement",
++        "_publish_registry_root",
 +    ):
 +        original = getattr(migration, symbol)
 +
-+        def guarded(*args, _original=original, _stage=stage, **kwargs):
-+            check(_stage)
++        def guarded(*args, _original=original, _symbol=symbol, **kwargs):
++            check(_symbol)
 +            return _original(*args, **kwargs)
 +
 +        monkeypatch.setattr(migration, symbol, guarded)
 +
-+    _migrate()
-+    assert stages == ["inventory", "copy", "retirement", "routing"]
-+
-+
-+def test_identical_retirement_is_not_rewritten_conflict_is_rejected(
-+    domain, tmp_path
-+):
-+    source, legacy, _ = domain
-+    other = tmp_path / "other-source"
-+    other.mkdir()
-+    with transition.registry_storage_transition_admission():
-+        transition._publish_legacy_retirement(legacy, source)
-+        path = _record(legacy)
-+        before = (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
-+        transition._publish_legacy_retirement(legacy, source)
-+        assert before == (
-+            path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
-+        )
-+        with pytest.raises(RegistryMigrationError, match="conflicts"):
-+            transition._publish_legacy_retirement(legacy, other)
-```
-
-## UNKNOWN
-
-- Zachowanie nowej ścieżki na rzeczywistym produkcyjnym rejestrze i wśród aktywnych właścicieli admission: nie uruchamiano jej poza izolowanymi testami.
-- Czy przyszły kontrakt błędów migracji wymaga ujednolicenia `RegistryAdmissionError` z `RegistryMigrationError` dla hardlink/reparse retirement; bieżący kod i testy dokumentują różnicę.
-- Runtime adoption: aktywne procesy nie przyjmą zmienionego kodu bez późniejszego reloadu. Restartu nie wykonywano.
++    _initialize()
++    assert stages == [
++        "inspect_registry_root_for_migration",
++        "_publish_legacy_retirement",
++        "_publish_registry_root",
++    ]

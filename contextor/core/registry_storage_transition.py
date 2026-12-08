@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import json
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
 from contextor.core.registry_admission import (
+    ADMISSION_LOCK_NAME,
     RegistryAdmissionError,
     _registry_admission_at,
     _validate_lock_file,
@@ -49,19 +51,55 @@ REGISTRY_STORAGE_DIRECTORY_NAME = "registry"
 RETIREMENT_SCHEMA_VERSION = 1
 
 
-def _legacy_coordination_directory() -> Path:
-    """Locate existing legacy coordination without adopting storage."""
+@dataclass(frozen=True)
+class _LegacyRetirement:
+    source: Path | None
+
+
+def _legacy_coordination_directory(
+    *,
+    allow_creation: bool = False,
+) -> Path:
+    """Locate legacy coordination without adopting its payload."""
     profile = _assert_storage_ancestor_chain(
         current_windows_user_profile()
     )
 
-    directory = _assert_plain_directory_path(
-        profile / ADMISSION_DIRECTORY_NAME
-    )
+    directory = profile / ADMISSION_DIRECTORY_NAME
+
+    if allow_creation:
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            directory = ensure_private_directory(
+                profile,
+                ADMISSION_DIRECTORY_NAME,
+                allow_system_owner=True,
+            )
+
+    directory = _assert_plain_directory_path(directory)
 
     _assert_trusted_parent_acl(directory)
 
     return directory
+
+
+def _ensure_legacy_coordination_lock(
+    directory: Path,
+) -> None:
+    """Create an absent coordination lock without replacing it."""
+    path = directory / ADMISSION_LOCK_NAME
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        try:
+            with path.open("xb"):
+                pass
+        except FileExistsError:
+            pass
+
+    _validate_legacy_coordination_lock(path)
 
 
 def _validate_legacy_coordination_lock(path: Path) -> None:
@@ -80,14 +118,19 @@ def _validate_legacy_coordination_lock(path: Path) -> None:
 
 def _validate_retirement_file(path: Path) -> None:
     """Check integrity of a legacy coordination record."""
-    path.lstat()
-    _validate_lock_file(path)
-    _assert_filesystem_object_acl(path)
+    try:
+        path.lstat()
+        _validate_lock_file(path)
+        _assert_filesystem_object_acl(path)
+    except RegistryAdmissionError as exc:
+        raise RegistryMigrationError(
+            "Invalid legacy retirement file"
+        ) from exc
 
 
 def _read_legacy_retirement(
     directory: Path,
-) -> Path | None:
+) -> _LegacyRetirement | None:
     """Read the pinned migration source from a retirement record."""
     path = directory / ROUTING_FILE_NAME
 
@@ -114,13 +157,21 @@ def _read_legacy_retirement(
             or record["schema_version"]
             != RETIREMENT_SCHEMA_VERSION
             or record["state"] != "retired"
-            or not isinstance(record["source"], str)
-            or not record["source"]
+            or (
+                record["source"] is not None
+                and (
+                    not isinstance(record["source"], str)
+                    or not record["source"]
+                )
+            )
         ):
             raise RegistryMigrationError(
                 "Unsupported legacy routing record; "
                 "storage transition cannot continue"
             )
+
+        if record["source"] is None:
+            return _LegacyRetirement(source=None)
 
         source = Path(record["source"])
 
@@ -132,7 +183,7 @@ def _read_legacy_retirement(
                 "Invalid retirement source path"
             )
 
-        return source
+        return _LegacyRetirement(source=source)
 
     except RegistryMigrationError:
         raise
@@ -149,18 +200,18 @@ def _read_legacy_retirement(
 
 def _publish_legacy_retirement(
     directory: Path,
-    source: Path,
+    source: Path | None,
 ) -> None:
-    """Retire the old authority without replacing existing routing.
+    """Retire the old authority under both exclusive locks."""
+    if source is not None:
+        source = _assert_plain_directory_path(source)
 
-    Requires exclusive admission in both storage locations.
-    """
-    source = _assert_plain_directory_path(source)
+    expected = _LegacyRetirement(source=source)
 
     existing = _read_legacy_retirement(directory)
 
     if existing is not None:
-        if existing != source:
+        if existing != expected:
             raise RegistryMigrationError(
                 "Retirement source conflicts with migration source"
             )
@@ -171,12 +222,16 @@ def _publish_legacy_retirement(
         {
             "schema_version": RETIREMENT_SCHEMA_VERSION,
             "state": "retired",
-            "source": str(source),
+            "source": (
+                str(source)
+                if source is not None
+                else None
+            ),
         },
         validator=_validate_retirement_file,
     )
 
-    if _read_legacy_retirement(directory) != source:
+    if _read_legacy_retirement(directory) != expected:
         raise RegistryMigrationError(
             "Legacy retirement publication verification failed"
         )
@@ -192,6 +247,8 @@ def provision_registry_storage_directory() -> Path:
 
 @contextmanager
 def registry_storage_transition_admission(
+    *,
+    initialize_empty: bool = False,
 ) -> Iterator[tuple[Path, Path]]:
     """Hold both exclusive locks during a storage transition.
 
@@ -203,7 +260,12 @@ def registry_storage_transition_admission(
             "Registry storage transition requires Windows"
         )
 
-    legacy = _legacy_coordination_directory()
+    legacy = _legacy_coordination_directory(
+        allow_creation=initialize_empty,
+    )
+
+    if initialize_empty:
+        _ensure_legacy_coordination_lock(legacy)
 
     with _registry_admission_at(
         legacy,
