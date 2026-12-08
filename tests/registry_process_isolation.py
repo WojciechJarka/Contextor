@@ -39,6 +39,17 @@ def install_child_registry_isolation(
     )
 
 
+def install_child_storage_isolation() -> None:
+    from contextor.core import paths
+    from contextor import mcp_backend_state
+
+    paths._resolve_app_cache_dir = paths._legacy_app_cache_dir
+    paths._resolve_runtime_logs_dir = paths._legacy_runtime_logs_dir
+    mcp_backend_state._resolve_backend_state_dir = (
+        mcp_backend_state._legacy_backend_state_dir
+    )
+
+
 def isolated_spawn_target(
     registry_root,
     target,
@@ -46,6 +57,7 @@ def isolated_spawn_target(
     kwargs,
 ):
     install_child_registry_isolation(registry_root)
+    install_child_storage_isolation()
     return target(*args, **kwargs)
 
 
@@ -73,6 +85,7 @@ def run_isolated_python_child() -> None:
     root, mode, target, *arguments = sys.argv[1:]
 
     install_child_registry_isolation(root)
+    install_child_storage_isolation()
 
     if mode == "-m":
         sys.argv = [target, *arguments]

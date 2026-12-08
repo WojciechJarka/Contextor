@@ -32,10 +32,25 @@ def package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def runtime_logs_dir() -> Path:
+def _legacy_runtime_logs_dir() -> Path:
     """Canonical per-user directory for Contextor runtime diagnostic traces."""
 
     return state_dir() / "logs"
+
+
+def _resolve_runtime_logs_dir() -> Path:
+    if os.name != "nt":
+        return _legacy_runtime_logs_dir()
+
+    from contextor.core.windows_private_storage import (
+        private_resource_directory,
+    )
+
+    return private_resource_directory("logs")
+
+
+def runtime_logs_dir() -> Path:
+    return _resolve_runtime_logs_dir()
 
 
 # ==========================================================
@@ -147,7 +162,7 @@ def atomic_write(path: str | Path, data: bytes | str, encoding: str = "utf-8") -
 # ==========================================================
 
 
-def app_cache_dir() -> Path:
+def _legacy_app_cache_dir() -> Path:
     """
     User-level cache root for Contextor.
 
@@ -166,6 +181,36 @@ def app_cache_dir() -> Path:
             Path(".cache") / "contextor",
         )
     ).resolve()
+
+
+def _resolve_app_cache_dir() -> Path:
+    if os.name != "nt":
+        return _legacy_app_cache_dir()
+
+    from contextor.core.windows_private_storage import (
+        private_resource_directory,
+        PrivateDirectoryError,
+    )
+
+    root = private_resource_directory("cache")
+    configured = os.environ.get("CONTEXTOR_CACHE_DIR")
+
+    if configured:
+        candidate = Path(configured).expanduser()
+        if (
+            not candidate.is_absolute()
+            or ".." in candidate.parts
+            or candidate != root
+        ):
+            raise PrivateDirectoryError(
+                "Cache override conflicts with protected storage"
+            )
+
+    return root
+
+
+def app_cache_dir() -> Path:
+    return _resolve_app_cache_dir()
 
 
 def repo_key(root_path: str | Path) -> str:

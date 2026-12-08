@@ -475,11 +475,26 @@ def classify_backend_owner_process(
     return "match"
 
 
-def backend_state_dir() -> Path:
+def _legacy_backend_state_dir() -> Path:
     return (
         state_dir()
         / "mcp_backend"
     )
+
+
+def _resolve_backend_state_dir() -> Path:
+    if os.name != "nt":
+        return _legacy_backend_state_dir()
+
+    from contextor.core.windows_private_storage import (
+        private_resource_directory,
+    )
+
+    return private_resource_directory("mcp_backend")
+
+
+def backend_state_dir() -> Path:
+    return _resolve_backend_state_dir()
 
 
 def backend_record_path() -> Path:

@@ -28,7 +28,7 @@ from contextor.core.analysis.state_manager import (
 )
 from contextor.core.paths import repo_cache_dir
 from contextor.core.domain.validation import ValidationError
-from tests.registry_process_isolation import isolated_python_command
+from tests.registry_process_isolation import isolated_python_command, isolated_registry_process
 
 
 def _poll_until_reconciled(watcher, expected, timeout=10.0):
@@ -1449,7 +1449,8 @@ def test_startup_backfill_fails_fast_behind_cross_process_writer(tmp_path, monke
     context = multiprocessing.get_context("spawn")
     ready = context.Event()
     release = context.Event()
-    owner = context.Process(
+    owner = isolated_registry_process(
+        context,
         target=_hold_full_analysis_lease_for_startup,
         args=(str(repo), ready, release),
     )
@@ -2035,7 +2036,7 @@ def test_normal_service_shutdown_preserves_authority_event_chronology(tmp_path, 
     assert event_types.index("RUNTIME_AUTHORITY_START") < event_types.index("RUNTIME_AUTHORITY_READY")
 
 
-def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_path, monkeypatch):
+def test_live_feed_requires_authority_ready_after_replay(tmp_path, monkeypatch):
     import contextor.core.live_state.runtime as runtime
     import contextor.core.runtime_trace as runtime_trace
     from contextor import mcp_server
@@ -2068,8 +2069,11 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
     assert replay_entered.is_set()
 
     pending = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(repo))))
-    assert pending["status"] == "ok"
-    assert pending.get("continuity") in {None, "not_requested", "continuous"}
+    assert pending["status"] == "transient_connection_failure"
+    assert pending["events"] == []
+    assert pending["total"] == 0
+    assert pending["truncated"] is False
+    assert runtime.connect(repo) is None
 
     release_replay.set()
     deadline = time.monotonic() + 5.0
@@ -2081,6 +2085,7 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
             break
         time.sleep(0.02)
     assert completed is not None
+    assert completed["status"] == "ok"
     authority_events = [event for event in completed["events"] if event.get("category") == "AUTHORITY"]
     keys = [(event["runtime_domain_id"], event["sequence"], event["event_id"]) for event in authority_events]
     assert authority_events
@@ -2088,6 +2093,7 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
 
     client = runtime.connect(repo)
     assert client is not None
+    assert client.authority_status()["authority_ready"] is True
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and "RUNTIME_AUTHORITY_READY" not in _authority_event_types(runtime_logs_dir()):
         completed = json.loads(asyncio.run(mcp_server.get_live_events.fn(str(repo))))
@@ -2097,6 +2103,9 @@ def test_endpoint_before_authority_replay_exposes_valid_pending_live_feed(tmp_pa
     service.join(timeout=5.0)
     assert not service.is_alive()
     assert failures == []
+    event_types = _authority_event_types(runtime_logs_dir())
+    assert event_types.count("RUNTIME_AUTHORITY_READY") == 1
+    assert "RUNTIME_AUTHORITY_BOOTSTRAP_FAIL" not in event_types
 
 
 def test_update_runs_inside_the_live_owner_and_is_visible_to_other_clients():

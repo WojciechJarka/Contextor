@@ -104,6 +104,13 @@ def validate_private_storage() -> Path:
     )
 
 
+def private_resource_directory(name: str) -> Path:
+    return ensure_private_directory(
+        validate_private_storage(),
+        name,
+    )
+
+
 def _assert_storage_ancestor_chain(base: Path) -> Path:
     """Check existing local storage ancestors.
 
@@ -190,5 +197,6 @@ __all__ = [
     "windows_application_data_directory",
     "private_storage_path",
     "validate_private_storage",
+    "private_resource_directory",
     "provision_private_storage",
 ]

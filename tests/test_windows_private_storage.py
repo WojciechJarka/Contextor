@@ -379,6 +379,70 @@ def test_provision_preserves_existing_trusted_application(
 
 
 @_WINDOWS_ONLY
+@pytest.mark.protected_storage
+def test_runtime_resources_use_private_storage(monkeypatch, trusted_base):
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.paths import app_cache_dir, runtime_logs_dir
+    from contextor.mcp_backend_state import backend_state_dir
+    from contextor.core.windows_private_directory import validate_private_directory
+
+    monkeypatch.setattr(
+        storage, "windows_application_data_directory", lambda: trusted_base
+    )
+    monkeypatch.delenv("CONTEXTOR_CACHE_DIR", raising=False)
+    private = provision_private_storage()
+    for resolved, name in (
+        (app_cache_dir(), "cache"),
+        (runtime_logs_dir(), "logs"),
+        (backend_state_dir(), "mcp_backend"),
+    ):
+        assert resolved == private / name
+        assert validate_private_directory(resolved) == resolved
+
+
+@_WINDOWS_ONLY
+@pytest.mark.protected_storage
+def test_runtime_cache_override_conflict_has_no_legacy_fallback(
+    monkeypatch, trusted_base, tmp_path
+):
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.paths import app_cache_dir
+
+    monkeypatch.setattr(
+        storage, "windows_application_data_directory", lambda: trusted_base
+    )
+    provision_private_storage()
+    legacy = tmp_path / "legacy-cache"
+    monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(legacy))
+    with pytest.raises(PrivateDirectoryError, match="override conflicts"):
+        app_cache_dir()
+    assert not legacy.exists()
+
+
+@_WINDOWS_ONLY
+@pytest.mark.protected_storage
+def test_runtime_resource_rejects_bad_dacl_without_fallback(
+    monkeypatch, trusted_base
+):
+    import ntsecuritycon
+    from contextor.core import windows_private_storage as storage
+    from contextor.core.paths import app_cache_dir
+
+    monkeypatch.setattr(
+        storage, "windows_application_data_directory", lambda: trusted_base
+    )
+    monkeypatch.delenv("CONTEXTOR_CACHE_DIR", raising=False)
+    private = provision_private_storage()
+    cache = app_cache_dir()
+    _add_untrusted_ace(cache, ntsecuritycon.FILE_GENERIC_READ)
+    before = _acl_signature(cache)
+    with pytest.raises(PrivateDirectoryError):
+        app_cache_dir()
+    assert _acl_signature(cache) == before
+    assert cache == private / "cache"
+
+
+@_WINDOWS_ONLY
 def test_provision_rejects_untrusted_base(monkeypatch, trusted_base):
     import ntsecuritycon
     from contextor.core import windows_private_storage as storage

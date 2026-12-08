@@ -179,6 +179,33 @@ def test_code_child_exit_code_is_preserved():
     assert child.returncode == 23
 
 
+def test_child_runtime_storage_uses_test_overrides(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    state = tmp_path / "state"
+    monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(cache))
+    monkeypatch.setenv("CONTEXTOR_STATE_DIR", str(state))
+    child = _run_code(
+        "import json; "
+        "from contextor.core.paths import app_cache_dir, runtime_logs_dir; "
+        "from contextor.mcp_backend_state import backend_state_dir; "
+        "print(json.dumps([str(app_cache_dir()), str(runtime_logs_dir()), "
+        "str(backend_state_dir())]))"
+    )
+    assert child.returncode == 0, child.stderr
+    assert json.loads(child.stdout) == [
+        str(cache), str(state / "logs"), str(state / "mcp_backend")
+    ]
+
+
+def test_repo_cache_identity_path_preserved(tmp_path):
+    from contextor.core.paths import app_cache_dir, repo_cache_dir
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    identity, _ = ensure_repository_identity(repo)
+    assert repo_cache_dir(repo) == app_cache_dir() / "repositories" / identity.repo_id
+
+
 if __name__ == "__main__":
     print(json.dumps([
         str(repository_storage.repository_registry_root()), sys.argv

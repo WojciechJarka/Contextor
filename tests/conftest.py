@@ -14,6 +14,29 @@ from tests.registry_process_isolation import isolated_registry_root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "protected_storage: exercise real protected Windows storage resolvers"
+    )
+
+
+@pytest.fixture(autouse=True)
+def isolate_runtime_storage_resolvers(monkeypatch, request):
+    if request.node.get_closest_marker("protected_storage") is not None:
+        return
+
+    from contextor.core import paths
+    from contextor import mcp_backend_state
+
+    monkeypatch.setattr(paths, "_resolve_app_cache_dir", paths._legacy_app_cache_dir)
+    monkeypatch.setattr(paths, "_resolve_runtime_logs_dir", paths._legacy_runtime_logs_dir)
+    monkeypatch.setattr(
+        mcp_backend_state,
+        "_resolve_backend_state_dir",
+        mcp_backend_state._legacy_backend_state_dir,
+    )
+
+
 @pytest.fixture
 def isolated_dirs(tmp_path, monkeypatch):
     """
