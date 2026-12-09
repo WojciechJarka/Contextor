@@ -16,6 +16,7 @@ from contextor.mcp_backend_state import (
     read_backend_record,
     remove_backend_record_if_exact,
 )
+from tests.registry_process_isolation import isolated_python_command
 
 
 def _acquire_backend(registry: Path) -> PersistentBackendLease:
@@ -117,7 +118,9 @@ def test_cross_process_backend_lease_is_singleton_and_helper_is_cleaned_up(
     child_env = os.environ.copy()
     child_env["CONTEXTOR_STATE_DIR"] = str(state_dir)
     helper = subprocess.Popen(
-        [sys.executable, "-c", helper_code, str(registry)],
+        isolated_python_command(
+            [sys.executable, "-c", helper_code, str(registry)]
+        ),
         cwd=Path(__file__).resolve().parents[1],
         env=child_env,
         stdin=subprocess.PIPE,
