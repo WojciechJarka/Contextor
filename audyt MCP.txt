@@ -1,0 +1,522 @@
+Contextor — rejestr ustaleń audytu MCP-01–20
+Stan: 2026-12-10, 20/29 narzędzi po discovery. Nie jest to lista wykonanych napraw ani certyfikat poprawności runtime.
+
+Rekonstrukcja z raportów źródłowych z 7–10 grudnia i ustaleń w rozmowie. Numeracja 01–15 poniżej jest odtworzona na potrzeby wspólnego rejestru (nie deklaruje zgodności z ewentualnymi dawnymi identyfikatorami poszczególnych problemów). Numery 16–20 zachowują dotychczasowe rejestry. FIX — usterka lub niespójny kontrakt wymagający naprawy; REFINE — ergonomia/reprezentacja; EXTEND — brak funkcjonalności/pokrycia; UNIFY — ujednolicenie; REVIEW — decyzja projektowa lub koszt do oceny; VERIFY — hipoteza do potwierdzenia. Usterki źródłowe nie są automatycznie potwierdzone eksperymentem runtime. Wspólne wymagania G dotyczą narzędzi, dla których mają zastosowanie; nie należy ich implementować mechanicznie 20 razy.
+G. Problemy i wymagania przekrojowe
+- G01 UNIFY — globalna diagnostyka domyślnie dodawana przez wrapper; uzależniona od pól, representation i statusu, a nie od potrzeby agenta. Domyślnie wyłączona dla zwykłych zapytań, włączana świadomie; zachować niezbędną semantyczną freshness i ostrzeżenia dotyczące samej operacji. get_live_events ma być głównym kanałem globalnej diagnostyki po usunięciu jego blokady.
+- G02 REFINE — zbędne pozytywne potwierdzenia (available=true, powielone attention_required, puste nieistotne pola i null, powtarzane metadata); nie usuwać informacji koniecznych do odróżnienia empty, unavailable, stale, not_evaluated, partial i unknown.
+- G03 REFINE — powielone nazwy/ścieżki, filename obok pełnej ścieżki, osobne bytes/KiB, etykiety już zawarte w kluczu; jedna reprezentacja rozmiaru z dokładną liczbą bajtów i czytelną jednostką. Zaokrąglać prezentowane wartości zmiennoprzecinkowe do 2 miejsc, bez zaokrąglania faktów wewnętrznych ani ukrywania wielkości istotnych semantycznie.
+- G04 UNIFY — rozbieżne definicje compact, limit, max_items, evidence_limit, fields, named/indexed/auto; negatywne wartości często bez walidacji; puste fields może dać samą diagnostykę. Oddzielić zakres wiedzy, projekcję, reprezentację i budżet transmisji.
+- G05 UNIFY — automatyczne arbitralne limity 3/5/10/20/30 i inne próbki, niezależne od rozmiaru. Automatyczne ograniczanie według budżetu; świadome limity zakresu pozostają dopuszczalne. Nie mylić limitów prezentacyjnych z rzeczywistymi granicami analizy/algorytmu.
+- G06 FIX — niespójny guard 15 KiB/50 KiB/64 KiB, niektóre ścieżki bez guarda; guard często po pełnej materializacji; niewykonywalne retry, niepełny retry, zgubione metadata; allow_large_output nie oznacza możliwości przesłania dowolnego rozmiaru przez platformę.
+- G07 EXTEND — bezstratne dzielenie dużych odpowiedzi na konfigurowalne porcje, kontynuacja bez ponownego pobrania prefixu, związanie z generacją/rewizją, jawne granice i obsługa zbyt dużego pojedynczego faktu. Wynik mutacji musi dać się pobrać ponownie bez powtórzenia mutacji.
+- G08 REFINE — selektywne pozyskiwanie i materializacja przed projekcją; pola ukrywane dopiero po obliczeniach. Zachować zależności między polami, nie omijać niezbędnej walidacji.
+- G09 UNIFY — jedno kanoniczne źródło definicji pól i ich kontraktów, wspólne z dokumentacją, konfiguracją, walidacją i implementacją; odróżnienie ID pola od ID artefaktu/modułu. Nie duplikować bibliotek pól i definicji.
+- G10 EXTEND — trwałe konfiguracje per tool, fabryczne presety w projekcie, ustawienia użytkownika w AppData, częściowe zmiany, wybór i kolejność pól w jednym mechanizmie; konfiguracja dostępna z dokumentacji. Konkretna składnia i polityka priorytetów nie są jeszcze zatwierdzone.
+- G11 UNIFY — LLM-friendly fallback: rozpoznawalne statusy, prawidłowe identyfikatory, suggestion-only bez zgadywania, wykonalne dalsze argumenty, wyjaśnienie braków, niepełności i źródła wiedzy bez potrzeby pamiętania wcześniejszej sesji; pełna dokumentacja tylko na żądanie.
+- G12 UNIFY — canonical owner, provenance, revision, workspace_sync, freshness i evidence_scope: oddzielać historyczne raporty, LIVE, cache, source AST i runtime; nie traktować nieznanego jako pustego, statycznej osiągalności jako wykonania ani fresh modelu jako świeżego workspace.
+- G13 REVIEW — mapa właścicieli faktów: wspólne fakty mogą mieć wiele projekcji, nie kilka konkurujących źródeł bez kontraktu; eliminować powielanie obliczeń i drift semantyki, nie zrównywać różnych relacji tylko przez podobne nazwy pól.
+- G14 EXTEND — profiler wszystkich narzędzi: prawdziwe ścieżki wykonania, atomowe zakresy, oddzielne scenariusze, pomiary czasu/rozmiaru, koszt instrumentacji, rozliczenie zakresów nakładających się i niezmierzonych. Wspólne helpery mierzyć bez dublowania pracy. Izolowane scope reports.summary/live.ping/snapshot.metadata nie są profilem pełnego requestu. Wrapperowe CALL_START/IMPLEMENTATION_END/DIAGNOSTICS_END/TELEMETRY_END/CALL_END nie są pełną atomizacją.
+- G15 REFINE — naturalny wielowierszowy kod w odpowiedziach źródłowych, z zachowaniem wcięć, komentarzy i pustych linii; odróżnić wire JSON escaping od prezentacji użytkowej.
+- G16 REVIEW — ujednolicenie report identity i job lifecycle/persistence w rodzinie MCP-16–20; izolacja repozytoriów, granica commitu, częściowy sukces, trwałe wyniki i retencja. Nie usuwać mechanizmów lease/identity/receipt bez dowodu równoważności.
+- G17 REVIEW — backend cold start i limit 10 s helpera HTTP pozostają odrębnym etapem po refaktorze narzędzi/profilera. Benchmark Spiral Prophet po optymalizacji, nie dogfood jako jedyny dowód użyteczności.
+MCP-01 — get_project_architecture
+Źródła: 20261207-125630, 132923, 141537; sekcje SIZE_GUARDS, SEMANTIC_COVERAGE, HELPERS_AND_ERGONOMICS, CONFIRMED_FINDINGS.
+- 01.01 FIX — brak izolacji raportów repozytoriów o identycznym basename; get_canonical_report ignoruje repo_path. Dowód źródłowy, nie zaobserwowano rzeczywistego zmieszania cudzych raportów.
+- 01.02 REFINE — eager load wszystkich sześciu raportów i opcjonalnego cycle_semantics, także przy fields=[].
+- 01.03 REFINE — domyślny wybór sześciu raportów daje preflight 1 541 139 B; all-seven approved 1 575 268 B; nawet structure-only 99 867 B. Guard 50 KiB po materializacji, brak paginacji.
+- 01.04 REFINE — fields=[] nadal przesyła katalog i rozbudowany LIVE overlay (7026 B w D1); bezwarunkowa diagnostyka i powielane potwierdzenia.
+- 01.05 REFINE — historyczne reports oraz bieżący LIVE overlay mają osobne autorytety; czytelnie oddzielić ich rewizje, daty i zakres. Fresh LIVE nie potwierdza historycznego report bundle.
+- 01.06 REFINE — metadata katalogu: filename/report_path, serialized_bytes/serialized_kib, zbędne available=true; generated_at=null wynika z ograniczonej ekstrakcji timestampów, nie dowodzi braku czasu generacji w całym raporcie.
+- 01.07 REVIEW — cycle_semantics full oznacza pełny zapisany raport, nie pełne kanoniczne fakty; obserwowane 3 krawędzie na SCC przy total 243 i 16. Komponenty tylko z materializowanej projekcji; brak komponentu w projekcji nie dowodzi braku w grafie.
+- 01.08 REFINE — złożone zależności parametrów view/component/fields i rozbieżność katalogu z wybraną projekcją rozmiaru.
+- 01.09 EXTEND — pomiary resolvera raportów, I/O, dekodowania, selekcji, hydratacji, LIVE overlay, serializacji, guarda; obecny scope summary izolowany.
+MCP-02 — get_mcp_documentation
+Źródła: 20261207-142258, 142520; DOCUMENTATION_AUTHORITY, OUTPUT_FIELD_CATALOG, HELPERS_AND_ERGONOMICS.
+- 02.01 FIX — brak limitu rozmiaru/paginacji: pełna dokumentacja 29 narzędzi 124 380 B, bez preflight.
+- 02.02 UNIFY — osobne autorytety opisów JSON i FastMCP input schema; output_schema wyłączony, ryzyko driftu.
+- 02.03 EXTEND — brak kanonicznego katalogu output fields z typami, semantyką, konfiguracją i aktywnymi wartościami.
+- 02.04 EXTEND — brak interfejsu odczytu/edycji ustawień, presetów i częściowego zapisu wielu narzędzi w tej ścieżce; nie jest to dowód nieistnienia jakiejkolwiek infrastruktury w całym repo.
+- 02.05 REFINE — każdorazowe odczytanie i walidacja index JSON, ponowny odczyt wybranych dokumentów; brak cache/invalidation w tej ścieżce; koszt do pomiaru.
+- 02.06 REFINE — powielanie schematu wejściowego w prozie; zachować rzeczywistą semantykę parametrów i interakcje.
+- 02.07 REFINE — pełna lista narzędzi i sekcji w odpowiedziach błędów; exact-only bez fuzzy; kolejność kanoniczna zamiast kolejności wyboru.
+- 02.08 EXTEND — profilowanie rzeczywistego odczytu, walidacji, selekcji i serializacji dokumentacji.
+MCP-03 — get_live_events
+Źródło: 20261207-144102; INPUT_CONTRACT, GLOBAL_DIAGNOSTICS_AUTHORITY, CONFIRMED_FINDINGS.
+- 03.01 FIX — wszystkie poprawne wywołania w badanej sesji zwracały confirmation_required, również limit=1/after_revision=100; ok. 50 KiB szacunku przy 15 KiB guardzie.
+- 03.02 FIX — brak allow_large_output, fields lub filtra umożliwiającego wykonanie instrukcji retry; agent nie może odzyskać zdarzeń, rewizji ani continuity mimo ważnego requestu.
+- 03.03 UNIFY — nadmiar globalnej diagnostyki oraz bieżących cycle warning views/transition checkpointów; selektywne grupy current state i historycznych eventów, bez utraty continuity/resync.
+- 03.04 REFINE — dodatkowe IPC dla bieżącego warning view i transitions oraz wrapperowej diagnostyki; podwójna serializacja, koszty niezmierzone.
+- 03.05 REFINE — omitted cursor oznacza mixed activity, limit pobiera najwcześniejszy zachowany prefix, mimo sugerowanego recent activity; after_revision dotyczy canonical mutations, nie wszystkich zdarzeń. Brak publicznego after_seq.
+- 03.06 REVIEW — limit eventów i próbki affected_modules 20, diagnostic_changes 3; journal retention 10 000 mixed records jest granicą historii, nie budżetem transmisji. Zachować jawne retention gap i revision discontinuity.
+- 03.07 EXTEND — brak jawnego stanu refresh in progress; nie utożsamiać braku eventów ze świeżością ani brakiem ostrzeżeń.
+- 03.08 EXTEND — profilowanie connect/identity, journal lock i selection, wszystkich IPC, diagnostyki i guarda. Brak udanej odpowiedzi w badanej sesji oznacza ograniczenie dowodów runtime.
+MCP-04 — get_module_context
+Źródło: 20261207-145424; CANONICAL_INTEGRITY, HELPERS_AND_ERGONOMICS, CONFIRMED_FINDINGS.
+- 04.01 REFINE — fields i compact działają po pozyskaniu danych; fields=[] zwraca globalną diagnostykę.
+- 04.02 UNIFY — compact cap 3; max_items ujemne traktowane jak zero; odzyskanie pełnych list wymaga ponownego zapytania.
+- 04.03 EXTEND — brak indexed/auto, paginacji i publicznego allow_large_output; potencjalny guard blocker dla dużego sąsiedztwa (nie zaobserwowany).
+- 04.04 FIX — dokumentacja sugeruje odczyt raportów, kod używa canonical state bez odczytu pełnych raportów.
+- 04.05 REFINE — wyjaśnić hard-only fan_in/fan_out vs kolekcje HARD+SOFT; różne wartości są prawidłowe, nie usterka obliczenia.
+- 04.06 VERIFY — cache query index zależy od root i revision; zachowanie przy zmianach registry bez rewizji niepotwierdzone.
+- 04.07 EXTEND — profiler resolvera, cache/registry, target fingerprint, grafu, metryk, projekcji, serializacji; globalną diagnostykę wydzielić.
+MCP-05 — get_module_blast_radius
+Źródło: 20261207-150624; SEMANTIC_COVERAGE, CANONICAL_INTEGRITY, CONFIRMED_FINDINGS.
+- 05.01 REFINE — fields=[module] omija closure, ale nadal ładuje registry i pełny katalog; aggregate-only liczy wszystkie per-artifact szczegóły przed ich odrzuceniem.
+- 05.02 REFINE — named/indexed candidates budowane i serializowane w auto; również explicit indexed buduje named fallback; część klasyfikacji downstream powtarzana dla agregatu.
+- 05.03 EXTEND — brak publicznego zakresu depth/direction/HARD-SOFT, bezstratnej paginacji; ograniczenie zakresu musi być świadome, nie arbitralne.
+- 05.04 REFINE — słaby fallback unresolved identity, brak fuzzy sugestii mimo dostępności helpera.
+- 05.05 UNIFY — nierówne zasady diagnostyki i rozmiaru w named/indexed (lokalny compact ceiling 64 KiB). Przykład pipeline named estimate 75 575 B, indexed complete 9054 B; zachować bezstratne shared sets i prawdziwe ID.
+- 05.06 REFINE — zero symbol-consumption-seeded radius nie oznacza zero wpływu edycji modułu ani braku cyklu. Wyraźnie oznaczyć zakres reachability.
+- 05.07 EXTEND — profiler katalogu, consumption freshness, reverse map/cache closures, klasyfikacji i reprezentacji.
+- KEEP — wspólna reverse adjacency i cache closure per seed są istniejącą optymalizacją; nie zastępować ich gorszym mechanizmem MCP-06.
+MCP-06 — get_artifact_blast_radius
+Źródło: 20261207-152603; CANONICAL_INTEGRITY, HELPERS_AND_ERGONOMICS, CONFIRMED_FINDINGS.
+- 06.01 FIX — rebuild reverse adjacency dla każdego direct consumer seed, mimo istnienia jednego reverse map/cache w MCP-05.
+- 06.02 EXTEND — downstream pełne identities niedostępne; tylko counts i próbki 5, max_items/representation nie rozszerzają tych danych.
+- 06.03 UNIFY — compact cap 3, max_items=30 dotyczy direct consumers; ujemny limit zero. Rozbieżna semantyka compact z MCP-05.
+- 06.04 REFINE — auto+full może wymagać dodatkowego wyboru representation; indexed obejmuje tylko direct consumers, nie downstream.
+- 06.05 EXTEND — alias/reexport publicznej fasady nie rozwiązywany do origin (zaobserwowano dla contextor.core::build_graph), mimo możliwości lineage.
+- 06.06 REFINE — pola i compact późno; pełny scan katalogu, reachability i architektura przed projekcją. Własna klasyfikacja warstw obok MCP-05.
+- 06.07 EXTEND — brak allow_large_output i paginacji; możliwy nierozwiązywalny guard; aliases porównywane tekstowo nawet gdy wskazują ten sam artifact.
+- 06.08 EXTEND — profilowanie kosztu per seed, porównania reprezentacji, katalogu, coverage i projekcji. Zgodność direct consumer sets potwierdzona dla 3 artefaktów; pełnej downstream równości publicznego outputu nie można było ustalić.
+MCP-07 — get_artifacts_for_module
+Źródło: 20261207-153732; SEMANTIC_COVERAGE, CANONICAL_INTEGRITY, LLM_FALLBACK_INTEGRITY, CONFIRMED_FINDINGS.
+- 07.01 UNIFY — compact limit artefaktów 10 i evidence 3; brak bezstratnej paginacji, limit truncation nie zawsze ma expand; full/null może uderzyć w guard bez publicznego override.
+- 07.02 REFINE — compact sortuje salience wg liczby konsumentów, full alfabetycznie; zmiana compact zmienia ranking/prefix, nie tylko rozmiar.
+- 07.03 REFINE — canonical_symbol_consumers ponownie sprawdza globalną coverage i sortuje/deduplikuje per symbol; do współdzielonego refaktoru kosztu.
+- 07.04 REFINE — bez artifacts pomija materializację konsumentów, ale nadal czyta katalog/registry; z artifacts filtr i pola nie chronią przed pozyskaniem/rankingiem wszystkich kandydatów.
+- 07.05 EXTEND — brak filtrów kind/public, reexport resolution i pełnego nested path; katalog pomija lokalne definicje, nested class/method może utracić pełną kwalifikację. Nie nazywać katalogu kompletnym względem całego AST/API.
+- 07.06 REFINE — signature nagłówka nie obejmuje dekoratorów, brak source anchors i body; complete_symbol_catalog/data_sources wymagają precyzyjnego scope.
+- 07.07 UNIFY — inconsistent not-found/ambiguity/artifact-as-module/stale consumption (w tym plain text); fuzzy suggestions zachować, bez automatycznego wyboru.
+- 07.08 REFINE — auto compact named, full może zwrócić decision envelope; brak stabilnej kontynuacji związanej z rewizją; missing indexed IDs fail closed.
+- 07.09 EXTEND — profiler registry, katalogu, rankingu, per-artifact coverage i materializacji.
+MCP-08 — lookup_artifact_by_symbol
+Źródło: 20261207-155408; INPUT_CONTRACT, CANONICAL_INTEGRITY, CONFIRMED_FINDINGS.
+- 08.01 FIX — globalny scan wszystkich modułów/deklaracji nawet dla dokładnego ID/qualified identity; registry nie zawęża pierwszego skanu.
+- 08.02 FIX — dwukrotna globalna walidacja coverage artifact_consumption dla każdego wyniku przy fresh.
+- 08.03 EXTEND — brak rozwiązywania reexportów/bindingów; fuzzy origin nie jest dowodem aliasu; katalog nie obejmuje lokalnych definicji (BindingAudit).
+- 08.04 FIX — dokumentacja deklaruje signature, której output nie zawiera.
+- 08.05 REFINE — exact leaf ambiguity zwraca wszystkie kandydaty niezależnie od limitu; fuzzy 5 to sztywny limit; zachować kontrolowaną niejednoznaczność.
+- 08.06 REFINE — limit redukuje entries, nie scan; evidence_limit nie ogranicza pozyskiwania pełnych konsumentów; fields późne, compact evidence 3.
+- 08.07 EXTEND — brak indexed/auto, bezstratnej paginacji, override guarda; słaby redirect dla błędnego rodzaju ID/identity.
+- 08.08 EXTEND — profilowanie exact/fuzzy resolution, katalogu, coverage, ranking/materializacji i serializacji.
+MCP-09 — search_artifacts
+Źródło: 20261207-160148; CANONICAL_INTEGRITY, HELPERS_AND_ERGONOMICS, CONFIRMED_FINDINGS.
+- 09.01 FIX — korzysta z raw per-module artifacts.consumers zamiast canonical artifact_consumption z freshness gate; konkurujące źródło, nie dowiedziono faktycznej rozbieżności zbiorów w badanej próbie.
+- 09.02 UNIFY — niezależna rekonstrukcja katalogu z symbols zamiast canonical_symbol_catalog; różnice unknown/kind i zakresu; porównać ownerów, nie mechanicznie łączyć z lookup.
+- 09.03 REFINE — dwa pełne przebiegi modules/artifacts, eager materialization, globalne sortowanie przed exact-first/limit/fields; nieużywany lokalny repo_name.
+- 09.04 EXTEND — brak artifact ID, qualified module::symbol, path, reexport i fuzzy; brak artifact ID i signature w wynikach oraz consumer freshness.
+- 09.05 REVIEW — exact match wyklucza wszystkie partial; search obejmuje moduły i artefakty, lookup tylko deklaracje; różne sort/ranking, a nie automatycznie usterka.
+- 09.06 UNIFY — pusty term match-all, aliasy bez strip, ujemne limity zero, default limit/evidence 20 i compact cap 3; brak kind/public filters.
+- 09.07 EXTEND — brak indexed/auto, continuation i paginacji; fields późne, brak override guarda.
+- 09.08 VERIFY — związanie registry odczytywanego bez jawnej read_transaction z rewizją stanu nieudowodnione.
+- 09.09 EXTEND — profiler skanu, katalogu, consumer facts, rankingu, projekcji.
+MCP-10 — get_symbol_implementation
+Źródło: 20261207-161127; SOURCE_AUTHORITY, CANONICAL_INTEGRITY, LLM_FALLBACK_INTEGRITY, CONFIRMED_FINDINGS.
+- 10.01 FIX — implementacja jako escaped JSON string zamiast naturalnego wielowierszowego kodu (prezentacja G15), zachować dosłowny wycinek AST z dekoratorami i docstringiem.
+- 10.02 FIX — jedna kanoniczna identity build_graph, dwie AST deklaracje; ambiguous fail-closed prawidłowo nie zgaduje, lecz retry qualified jest niewykonalne gdy query już qualified. Potrzeba identyfikacji wystąpienia lub wyboru definicji; nie zakładać, która ma być wybrana.
+- 10.03 EXTEND — brak globals jako implementation i reexport resolution; ryzyko driftu nested class identity vs locator; brak canonical artifact_id/full_name w odpowiedzi.
+- 10.04 REVIEW — explicit path+leaf omija kanoniczne rozwiązywanie tożsamości; źródło bieżące nie musi być kanonicznym targetem.
+- 10.05 FIX — source parse i późniejszy hash to dwa niezwiązane odczyty (TOCTOU hipoteza skutku); verified nie jest dowodem fingerprintu dokładnie parsowanych bajtów. Unverified nie blokuje, metadata_match/out_of_sync blokuje.
+- 10.06 FIX — static_context korzysta z raw consumers jak MCP-09, nie canonical consumption gate; signature z osobnego AST producenta, parytet z katalogiem nieudowodniony.
+- 10.07 REFINE — preview/auto 5120 B ogranicza transmisję nie koszt parse/hash; fetch dużego symbolu zatrzymuje 15 KiB guard bez bezstratnej kontynuacji.
+- 10.08 REFINE — nieprawidłowy parametr zwraca pełną dokumentację; zwięzły wykonywalny fallback bez flood.
+- 10.09 EXTEND — profiler identity/scope, source I/O, AST parse, fingerprint, preview/fetch, serializacja.
+MCP-11 — get_source_range
+Źródło: 20261207-161927; INPUT_CONTRACT, SOURCE_AUTHORITY, CANONICAL_INTEGRITY, CONFIRMED_FINDINGS.
+- 11.01 FIX/REVIEW — canonical scope resolver i fallback wymagają weryfikacji spójności ścieżek (w tym absolute path); odpowiedź nie akceptuje zwykłej ścieżki absolutnej/ID i nie podpowiada poprawnej canonical path. Nie rozszerzać scope poza repo bez jawnego kontraktu.
+- 11.02 REFINE — dla jednej linii możliwa pełna hydratacja silnika, skan modułów, drugi fallback scan i odczyt całego pliku; koszt liczenia fizycznych linii nie jest automatycznie zbędny.
+- 11.03 FIX — brak związania aktualnego source text z canonical revision/fingerprint/workspace_sync; parse freshness to inny fakt, brak rewizji/provenance w wyniku.
+- 11.04 REFINE — splitlines/join normalizuje terminatory do LF, usuwa końcowy newline; fizyczna linia a splitlines dla nietypowych separatorów wymaga zachowania spójnego kontraktu. Nie deklarować bajtowej wierności (4/4 zgodności po normalizacji).
+- 11.05 EXTEND — brak paginacji, wielozakresowości i stabilnego fingerprintu między porcjami; guard pozwala na jawne allow_large_output, nie gwarantuje zmieszczenia w kliencie.
+- 11.06 REFINE — naturalny kod zamiast escaped text; oddzielić metadata, zachować wcięcia, puste linie i terminatory według kontraktu. Past EOF poprawnie zwraca błąd z zakresem.
+- 11.07 EXTEND — profiler scope lookup, source read/decode/range, serialization/guard/diagnostics.
+MCP-12 — search_source
+Źródło: 20261207-164753; SOURCE_COMPARISON, LOGICAL_SPAN_INTEGRITY, LLM_FALLBACK_INTEGRITY, CONFIRMED_FINDINGS.
+- 12.01 REFINE — pełny repo-wide odczyt/parsing AST przed dopasowaniem literalnym; obserwacje czasu kilkanaście–kilkadziesiąt sekund, nie benchmark vs grep.
+- 12.02 EXTEND — brak scope po ścieżce/katalogu i odpowiedniego zawężenia pracy; wyszukiwanie tylko canonical Python scope, nie ogólny grep.
+- 12.03 FIX — dwa wystąpienia na jednej linii dają jeden numer matched_lines; brak offsetów mimo dokumentacji.
+- 12.04 REFINE — nakładające się logiczne spany powielają tę samą linię; total_matches liczy spany, nie substring occurrences ani unikalne linie; zachować odrębne sensowne zakresy.
+- 12.05 REFINE — line_map dla >20 linii skraca niepasujące linie i może rozbijać operatory/stringi; 73 rekordy mogą być bardziej hałaśliwe od całego kodu; nie używać preview jako pełnego source.
+- 12.06 EXTEND — brak bezstratnej kontynuacji ponad limit/guard; limit20 szerokiego def zwrócił 3/20 z estimate 53 962 B, pojedynczy span 66 934 B zatrzymał guard. allow_large_output odzyskuje prefix, nie następne wyniki.
+- 12.07 FIX/REFINE — expand nie jest związane z wersją źródła; odczyt w innym wywołaniu może dotyczyć zmienionego pliku; argument repo trzeba zachować.
+- 12.08 EXTEND — profiler repo enumeration, read/parse, matching/spans, sort/dedup, line_map/preview, output bounding. Zachować logiczne zakresy, które stanowią realną przewagę funkcjonalną nad literalnym grep.
+MCP-13 — get_file_edit_context
+Źródło: 20261207-165455; CANONICAL_INTEGRITY, TEST_REACHABILITY, LLM_FALLBACK_INTEGRITY, CONFIRMED_FINDINGS.
+- 13.01 FIX — minimal i legacy mają różne kontrakty tożsamości, facts i freshness; nie są tylko dwoma rozmiarami tej samej odpowiedzi. Legacy nie przyjmuje module ID, minimal tak.
+- 13.02 FIX — minimal automatycznie wybiera kandydatów przy ambiguous basename/leaf: graph.py wskazał inny moduł, get_mcp_documentation wybrał jeden artefakt mimo dwóch deklaracji. Ryzyko edycji złego pliku.
+- 13.03 FIX — minimal ignoruje fields; max_items=None nadal sample5; ujemny limit bez walidacji uruchomił guard, którego retry nie da się wykonać w minimal.
+- 13.04 FIX — minimal tylko live_revision, bez workspace_sync/family freshness jak legacy; nie wolno wnioskować verified.
+- 13.05 REFINE — tests_covering to statyczna reverse HARD+SOFT reachability do depth6, nie pytest coverage; minimal gubi evidence_path/distance/depth/scope. Heurystyka test_* obejmuje produktowe test_context/test_runner.
+- 13.06 VERIFY — dokładne zachowanie unavailable graph vs empty w obu widokach; raport potwierdza fail-closed minimal, nie należy bez dodatkowego dowodu deklarować pustego wyniku jako usterki tej gałęzi.
+- 13.07 UNIFY — limity depth6/sample5, brak paginacji i odzyskania pełnych wyników minimal; legacy expand może uderzyć w guard bez escape.
+- 13.08 REFINE — module consumers i transitive reachability różne od symbol consumption; public_api to leksykalna powierzchnia modułu, nie eksport fasady ani runtime dostępność.
+- 13.09 REFINE — niejednolity error/typo fallback (puste suggestions, plain text); poprawny artifact redirect zachować.
+- 13.10 EXTEND — profiler resolution, graph/test BFS, layer/risk, kanoniczny katalog, oba widoki i guard.
+MCP-14 — get_symbol_call_context
+Źródło: 20261207-170239; CANONICAL_INTEGRITY, OUTPUT_GUARD, dalsze MCP-14-D2 (ustalenia rozmowy).
+- 14.01 FIX — utrata odrębnych call occurrences na tej samej linii: SymbolVisitor zapisuje (callee,line,caller), SymbolCallFact i klucz krawędzi bez col_offset/occurrence ID. Dwa wywołania tej samej pary w jednej linii mogą się zlać przed MCP. D1 nie miał runtime witness; D2 potwierdził kod producenta.
+- 14.02 REFINE — nadmiar powtarzanych caller/callee/kind/depth; grupowanie wierszy może być bezstratne wyłącznie przy zachowaniu identity wystąpień (42 edges: obserwowany potencjał reprezentacyjny named 12 578→5158 B, indexed 7468→3814 B według wcześniejszych ustaleń; nie nowy benchmark).
+- 14.03 REFINE — rekurencyjna krawędź powtarzana w obu widokach, globalnie liczona raz; globalny prefix max_items może wyzerować items jednego kierunku mimo niezerowego total.
+- 14.04 EXTEND — intra-module scope, brak reexport resolution/unique leaf resolver, pełnych source spanów/kolumn; nie mylić call graph z artifact consumer graph lub semantic lineage. Fuzzy qualified suggestion-only zachować.
+- 14.05 UNIFY — brak bezstratnej paginacji, expand częściowy i ponownie pobiera prefix; depth jest jawnym zakresem semantycznym, nie automatycznym limitem rozmiaru.
+- 14.06 FIX/VERIFY — guard/auto-bounding może utracić freshness; named ceiling 50 KiB nieprzekraczalny samą flagą; D1 nie wywołał guard w LIVE. Sprawdzić docelowy kontrakt bez twierdzenia o zaobserwowanej awarii.
+- 14.07 REFINE — oba candidates do size negotiation, niepotrzebna praca w explicit mode do sprawdzenia; zachować udowodnioną równoważność named/indexed.
+- 14.08 EXTEND — profiler resolution, canonical calls, BFS, dedup/representation, serialization/guard.
+MCP-15 — get_symbol_lineage
+Źródła: 20261207-181427, 20261209-003723; CANONICAL_INTEGRITY, SEMANTIC_COVERAGE, LLM_FALLBACK_INTEGRITY; późniejsze ustalenia rozmowy. Incydent DACL i testy LIVE niżej osobno.
+- 15.01 FIX — pełne SymbolLineageFacts materializowane przed wyborem sekcji i przesyłane przez IPC jako SelectedSymbolLineageFacts.facts nawet dla jednej sekcji; końcowy JSON selektywny, koszt IPC nie.
+- 15.02 REFINE — budowanie named/indexed candidates również przy jawnej reprezentacji, pełnych payloadów dla preview i ponownie przy auto→preview; koszt nazw semantic owners/origin scans, niezmierzony.
+- 15.03 EXTEND — brak paginacji wewnątrz sekcji; pojedyncze bindings estimate 548 279 B wobec 15 360 B guardu; retry z mniejszą liczbą sekcji niemożliwe przy jednej. allow_large_output nie usuwa limitu klienta. Preview/auto 5120 B nie jest rozwiązaniem transferu pełnej wiedzy.
+- 15.04 REFINE — named/indexed różnią się tylko kodowaniem semantic endpoints; dla facade interface warianty równe semantycznie, bez rzeczywistych indexed endpointów; nie deklarować ogólnej równoważności wszystkich sekcji. Bogaty auto candidate ok. 1 MB, niewielka oszczędność indeksowania w tym przypadku.
+- 15.05 REFINE — powielone flow IDs: unresolved_dynamic_boundaries vs główne relacje, interface.default_flows vs parameter_flows, możliwe connections vs lexical buckets; odróżnić celowy widok od zbędnej transmisji.
+- 15.06 VERIFY — has_default=false i puste default_flows dla ContextorFacade.analyze_project mimo parametrów domyślnych w kodzie; complete=true. Rozróżnić deklarowany default od dostępnego flow. Hipoteza niezamknięta, nie ustalono root cause.
+- 15.07 REVIEW — interface/definitions/occurrence IDs bez pełnych source anchors w niektórych widokach, ograniczony manifest/provenance; complete=false/scope_state=unknown i puste listy nie są dowodem braku faktów. Qualified name metody w badanym wyniku bez klasy wymaga sprawdzenia.
+- 15.08 REFINE — guard gubi target/revision, globalne diagnostics niezwiązane z query; invalid section/empty fetch/preview conflict powinny wskazywać prawidłowe wartości i retry.
+- 15.09 REVIEW — pełne materializowane lineage vs osobny contextor_fact_lineage; decyzja o usunięciu tego drugiego lub konsolidacji w get_symbol_lineage pozostaje zależna od audytu MCP-28. Nie mylić lexical/value flows z caller-callee.
+- 15.10 EXTEND — profiler narrow LIVE query, source/owner slice selection, materializacji sekcji, origin/name resolution, IPC, obu candidates, preview/guard. Revision lock scope i pełne koszty niezweryfikowane.
+- KEEP — dokładna identity, reexport chain, LIVE authority, revision checks, source span/occurrence/flow identities i jawne stany niepełności.
+- Zamknięte odrębnie: DACL blocker z MCP-15-D1/D2 doprowadził do migracji registry do protected RoamingAppData, storage admission/transition, LIVE readiness barrier, test child-process isolation, protected cache/logs/backend. Produkcyjne FULL i LIVE smoke po migracji potwierdzone; poprawiono test orphan lifecycle (2 passed). Nie otwierać ponownie storage security bez nowego dowodu; nie jest to pełna atestacja wszystkich ścieżek runtime. D3 powtórzył fetch po usunięciu blokady.
+MCP-16 — analyze_project
+Źródła: MCP-16-D1–D3 (w rozmowie), D4 odczyty GitHuba. Zachowane numery z końcowego rejestru.
+- 16.01 FIX — zapis analysis_jobs w analizowanym repo mimo deklaracji read-only (zapis raportów poza repo to odrębna kwestia).
+- 16.02 EXTEND — brak ustalonej polityki retencji jobów; brak usuwania w analysis_jobs.py, nie przesądzać o wszystkich innych konsumentach.
+- 16.03 FIX — brak cleanupu .tmp po ostatecznej porażce os.replace.
+- 16.04 EXTEND — brak żądanych excludes w publicznym rekordzie.
+- 16.05 EXTEND — brak informacji o faktycznych wykluczeniach; skipped_python_files to błędy/pominięcia analizy, nie lista celowych excludes.
+- 16.06 REFINE — nadmiar pól null w odpowiedzi queued (22 pola, 13 null w badanym przypadku).
+- 16.07 REFINE — metadane protokołu publikacji zbędne domyślnie, lecz potrzebne wewnętrznie do exact receipt/recovery.
+- 16.08 UNIFY — niejednolita reprezentacja błędów, np. missing repo plain text.
+- 16.09 REFINE — reused=false w statusie nie jest historią reuse; tożsamość requestu zależy od surowej uporządkowanej listy excludes, mimo późniejszej normalizacji/dedup.
+- 16.10 EXTEND — OSError progress/terminal persistence może być logowany bez informacji agentowi; terminal record może nie odzwierciedlać rzeczywistego końca pracy.
+- 16.11 REFINE — rozdzielić wykonanie, trwały snapshot i publikację LIVE; running może obejmować oczekiwanie na globalną blokadę, completed nie oznacza publikacji.
+- 16.12 EXTEND — profiler MCP admission, queued write, worker scheduling, global lock wait, lease, FULL stages, persistence, publish, hydration, verification, terminal write, cleanup; istniejące FULL spans nie obejmują całego joba.
+- 16.13 REVIEW — globalna serializacja niezależnych repo w jednym MCP; nie usuwać bez dowodu bezpieczeństwa współdzielonego stanu.
+- 16.14 UNIFY — powtarzana globalna diagnostyka.
+- Dodatkowe granice: limit 500 excludes, tekstowa case-sensitive semantyka dopasowania na Windows, brak existence check dla exclude, None=[] w request identity. Rozważyć spójność normalizacji, nie usuwać limitu bezpieczeństwa automatycznie. Trzy FULL joby w eksperymencie, trwały snapshot r3, LIVE not_attempted (connect nie uruchamia usługi). Brak pełnej walidacji load_snapshot, aktywny identical reuse NOT_OBSERVED, brak pełnych raw #3–5; przy odczycie private logs odmowa dostępu. Zachować poprawne lease i exact receipt.
+MCP-17 — analyze_layer
+Źródło: 20261209-183329, odczyt facade/layer_slicer/layer_pipeline/io_manager. Zachowane numery.
+- 17.01 FIX — ignorowanie nowych excludes przy canonical reuse (runtime: pkg/core.py pozostaje w raportach mimo wykluczenia; cztery raporty identyczne bajtowo, pozostałe różnią się czasem).
+- 17.02 FIX — utrata coverage źródłowego FULL przez skipped_files=[].
+- 17.03 REVIEW — soft edges przekraczające granicę warstwy nie są materializowane; hard boundary rozdzielone internal/inbound/outbound, soft tylko internal.
+- 17.04 VERIFY — możliwe rozszerzenie zakresu o historyczne module identities z registry.list_modules; kontrakt aktywnych wpisów do sprawdzenia.
+- 17.05 FIX — skipped files dopasowywane do istniejących layer modules, błąd składni niezindeksowanego pliku może nie trafić do warstwy.
+- 17.06 FIX — wrapper authoritative state ma revision=0 dla snapshot branch; nie traktować jako rzeczywistej rewizji snapshotu.
+- 17.07 FIX — worker gubi zwracany pattern raportów.
+- 17.08 FIX — kolizje raportów przy identycznym basename warstwy/repo; timestamp sekundowy też może kolidować.
+- 17.09 REVIEW — brak atomowości pakietu raportów, możliwe mieszane generacje przy częściowym błędzie; atomowość pliku nie jest atomowością pakietu.
+- 17.10 EXTEND — brak powiązania raportów z job_id i source revision oraz zastosowanymi excludes.
+- 17.11 REFINE — walidacja outside/root po admission; istniejący outside przyjęty, następnie failed (runtime).
+- 17.12 FIX — niekanonizowana tożsamość ścieżki warstwy przed admission; aliasy mogą różnić reuse.
+- 17.13 EXTEND — brak provenance/freshness, dokładnego scope i actual excludes w publicznym wyniku; reuse nie sprawdza wszystkich hashy workspace.
+- 17.14 REVIEW — ponowne global metrics/debt/hotspots przed slicing, registry writes i compaction; warstwa nie jest wyłącznie lokalnym analizatorem, fallback nie publikuje globalnego modelu.
+- 17.15 EXTEND — profiler canonical resolution, reuse/fallback, indexing/graph, metrics/debt, artifact projection, compaction, slicing, pipeline i writes.
+- Wspólne G: null fields publikacji not_applicable, diagnostyka unrelated/unavailable, brak paths (5 JSON + MD, aktualne i snapshot). Reuse należy zachować przy udowodnionej zgodności z zakresem żądania.
+MCP-18 — analyze_single_file
+Źródła: 20261209-191225 i 194744, facade, incremental/engine.py, imports.py, graph_analytics.py. Zachowane numery z D1/D2.
+- 18.01 FIX — hardcode ImportContextBuilder key.replace("core.", "contextor.core."), może klasyfikować zewnętrzne importy jako wewnętrzne w innym projekcie.
+- 18.02 FIX — ignorowanie excludes przy state_only/hydrated, wykluczony target nadal analizowany; fallback stosuje excludes.
+- 18.03 FIX — MCP nie przekazuje publication_result i zwraca not_applicable mimo możliwej rzeczywistej publikacji LIVE; nie rozróżnia sukcesu, recovery, fail, braku potrzeby i braku autorytetu.
+- 18.04 FIX — gubi zwróconą ścieżkę JSON i tożsamość pakietu raportów.
+- 18.05 FIX — brak target_module_id → scope_modules=None → niesfiltrowane artifact data/hard edges mimo scope=single_file.
+- 18.06 REVIEW — bieżące AST targetu + potentially stale global context; has_changed sprawdza tylko target; brak global workspace verification.
+- 18.07 FIX — hydrated bez LIVE: commit RAM, warunkowy zapis registry, FileState RAM, ale brak trwałego FileState/snapshot save; możliwość niespójności registry/FileState/snapshot po udanym UPDATED. Potwierdzony code path, nie dowiedziono rozbieżności konkretnego eksperymentu.
+- 18.08 FIX — kolizje single_<slug> między repozytoriami, snapshot basename i sekunda; dotted slug usuwa niektóre wewnątrzrepozytoryjne kolizje stem, nie izoluje repo.
+- 18.09 FIX — graph_analytics exception przechwytywany; zwykły open(w), możliwy stary/niepełny raport obok nowego JSON/MD, a status completed.
+- 18.10 EXTEND — brak informacji o ścieżce state_only/hydrated/fallback, update status, scope, source/revision, pokryciu i wyniku publikacji.
+- 18.11 REVIEW — ponowne obliczenia globalnych metryk/hotspots i wielu deep-context builderów, także po canonical reuse.
+- 18.12 DISCOVERY — pełna inwentaryzacja limitów transitive helpers nieukończona: sampling 80, cluster 25 w graph analytics, aktywacja dla konkretnego single-file wymaga sprawdzenia. Nie usuwać algorytmicznych limitów w ciemno.
+- 18.13 EXTEND — brak powiązania raportów z rewizją i jobem.
+- 18.14 EXTEND — profiler trzech ścieżek: canonical resolution/eligibility/fingerprint, hydration/update/publish, fallback indexing/graph, deep context, compaction, graph analytics, MD, persistence.
+- 18.15 VERIFY — _collision_applies_to_module dopasowuje substring/suffix; potencjalne fałszywe przypisanie kolizji, kontrprzykład niepotwierdzony.
+- 18.16 REVIEW — konkurujące źródła facts w fallback: SymbolContext canonical current vs extract_file_symbols/find_symbol_usage/build_symbol_index/references; test coverage i referencje nie mają dowiedzionego parytetu z MCP; ArtifactConsumption raportowa synteza nie jest automatycznie canonical state.artifact_consumption.
+- 18.17 REFINE — powielanie faktów w JSON, llm_summary, MD; graph analytics to dodatkowe obliczenie, nie tylko projekcja; rozdzielić reprezentację i obliczenia.
+- 18.18 REVIEW — arbitralne progi radius>15, complexity>5 i domyślna porada o stabilności; heurystyki, nie reguły semantyki Python.
+- 18.19 EXTEND — pomiary każdego z 15 builderów (ModuleIntent, Symbol, Import, Semantic, Function, State, Architecture, ApiSurface, ImportUsers, Git, PublicApi, Export, Test, Activity, ArtifactConsumption); start/complete logs nie zastępują duration.
+- 18.20 REVIEW — brak użycia semantic lineage w deep report; odmienny zakres, nie wymuszać połączenia bez decyzji.
+- Dodatkowe granice: is_file przed admission, outside/non-Python odrzucone po przyjęciu, target absent może zostać dodany przez hydrated engine, fallback Module not found. D1 source przywrócony byte-exact po zmianie 42→43, private cache po zmianie niedostępny; rewizja i trwałość eksperymentu UNKNOWN, baseline/exclude raw nie w pełni zachowane. D2 potwierdził kod persistence, nie crash atomicity.
+MCP-19 — get_analysis_status
+Źródło: 20261210-081542. Zachowane numery.
+- 19.01 FIX — historyczny skipped list i aktualne LIVE/cache collisions/cycles bez revision binding; mieszanie temporalnych autorytetów.
+- 19.02 FIX — fresh w enrichment historycznej liczby syntax errors nie oznacza świeżości workspace/aktualnej rewizji.
+- 19.03 UNIFY — globalny injector dodaje diagnostykę do not_found, ambiguous, failed/interrupted/rejected; niepotrzebny transport/praca. Przy invalid ID ponad 90% odpowiedzi to unrelated diagnostics wg wcześniejszej oceny; nie podaję tu niezweryfikowanych dokładnych przeliczeń.
+- 19.04 REMOVE — powielony diagnostics_attention_required/nested attention_required; false przy niedostępnych rodzinach nie dowodzi braku usterek.
+- 19.05 REVIEW — wybór latest według mtime, historyczna reconciliation może zmienić latest; active ma pierwszeństwo, unverifiable foreign owner to active candidate, nie dowód żywego worker.
+- 19.06 REFINE — skan wszystkich JSON i process probes, przy zero active drugi scan/sort O(N log N); repeated reads/probes; stat failure w latest sort nieobsłużony.
+- 19.07 FIX — ambiguous_job limit 5, brak dostępu do dalszych ID.
+- 19.08 FIX — invalid/empty ID, missing, corrupt/unreadable rekord mogą dać identyczne not_found; brak czytelnego fallback.
+- 19.09 UNIFY — interrupted write fail zwraca ostrzeżenie, recovered mutation ID write fail ignorowany, exact receipt final write fail propaguje wyjątek; rozdzielić obserwowany i trwały status.
+- 19.10 REVIEW — unverified_authority_changed zwracany bez zapisu; explicit job_id wymagany do reconciliation publikacji, no-ID może pozostać pending. Zachować exact authority verification.
+- 19.11 REVIEW — współbieżni czytelnicy niezależnie weryfikują i zapisują receipt, bez single-flight; brak dowodu rzeczywistego wyścigu w eksperymencie.
+- 19.12 FIX — auto-bounded odbudowuje public_job bez diagnostics_summary i attention flag.
+- 19.13 FIX — retry allow_large_output nie usuwa max_skipped_files; aby odzyskać wszystkie wymagane również None, jeśli pierwotny limit był skończony.
+- 19.14 UNIFY — default 10 skipped files, ujemne/0 dają puste items, brak walidacji; count po pełnej materializacji; syntax_error_count rozpoznawany po tekście reason.
+- 19.15 EXTEND — brak pagination; ambiguous branch wraca przed tool-local guardem, wrapper ma własny guard.
+- 19.16 EXTEND — profiler history scan, process probes, reconciliation, connect, receipt/authority, write, diagnostics, projection/bounding; odróżnić simple explicit terminal read od pełnej reconciliation.
+- 19.17 REFINE — reused=false z defaultu public_job nie dowodzi, czy request był reused.
+- Dodatkowe braki: postęp/czas, odczyt vs aktualizacja, kompletność trwałego zapisu, exact revision/source, report paths, excludes, layer/single results. Dziesięć odczytów runtime, dziewięć plików job JSON hash i mtime bez zmian; brak runtime witness pending/interrupted/oversize/authority replacement, istniejące dowody kodowe i testowe.
+MCP-20 — update_file
+Źródło: 20261210-082632, odczyty update_file.py/mcp_server.py/runtime.py oraz istniejące testy. Zachowane numery.
+- 20.01 FIX — po skutecznym commicie błąd hydration/diff/projection może dać ERROR; agent nie rozróżnia wyniku mutacji od błędu odpowiedzi, powtórzenie może utworzyć kolejny snapshot nawet przy UNCHANGED.
+- 20.02 FIX — signatures.get porównuje asymetryczną dostępność, następnie indeksuje oba dict bezpiecznie tylko gdy oba klucze istnieją; możliwy KeyError po commicie.
+- 20.03 FIX — brak gwarancji porównania sąsiednich rewizji old/new artifacts w LIVE; initial cached state i remote update mogą dotyczyć różnych generacji/autorytetów.
+- 20.04 FIX — post-LIVE cold migration ma exact revision check, warm refresh nie ma równoważnego jawnego sprawdzenia w tej funkcji.
+- 20.05 EXTEND — semantic_diff obejmuje wąskie name/signature/body facts, nie pełny semantic diff; decorators, class bases, global values, side effects, nested identities mogą nie być wykryte. Imports w delta. Formatting zwykle pomijane przez AST hash.
+- 20.06 REVIEW — unia nazw classes/functions/methods/globals bez kategorii; Class.method i brak pełnej nested identity. Nie utożsamiać nazw z kanoniczną identity.
+- 20.07 REFINE — unconditional body_only_changes_tracked=true, brak fingerprints po którejkolwiek stronie pomija body change.
+- 20.08 EXTEND — brak error/location syntax diagnostics z IncrementalUpdateResult; statusy obejmują DELETED/RECOVERED obok UPDATED/UNCHANGED/SYNTAX_ERROR/ERROR. LKG i freshness odróżniać od usunięcia faktów.
+- 20.09 EXTEND — brak before/after revision, provenance, authority, resync_required i pełnego evidence scope/commit receipt; affected_modules empty może oznaczać deferred/incomplete, nie brak wpływu.
+- 20.10 REFINE — live_state_persisted=true w LIVE po remote ok i w lokalnej ścieżce po exact snapshot save; nie ta sama gwarancja ani dowód istnienia LIVE.
+- 20.11 REVIEW — brak kontroli excludes przed update; ręczna aktualizacja wykluczonego .py może wprowadzić go do modelu.
+- 20.12 FIX — get_or_init_engine i część walidacji poza try; wyjątki mogą wyjść bez struktury błędu.
+- 20.13 UNIFY — max_items=30, compact cap3 niezależnie od budżetu; None, 0, ujemne niespójne.
+- 20.14 FIX — nieograniczone kolekcje delta, brak końcowego byte guard przy niepustej fields.
+- 20.15 REFINE — fields to późna projekcja; wszystkie fakty obliczane wcześniej.
+- 20.16 FIX — fields=[] może wykonać mutację, a zwrócić {} lub samą diagnostykę; można wyprojektować status i commit.
+- 20.17 FIX — brak własnego guarda i allow_large_output; niepuste fields omija injector i jego guard, zwykła duża odpowiedź może zostać zatrzymana po mutacji.
+- 20.18 EXTEND — brak niemutującego pobrania rozszerzonego wyniku tej samej operacji; retry z większym limitem nie powinno ponawiać commitu.
+- 20.19 REFINE — affected_symbols powiela listy component diffs, wiele totals/truncated; zachować jednoznaczne liczniki i kompletność.
+- 20.20 REFINE — runtime_restart_required=false dotyczy targetu i import-time fingerprintów domeny MCP, nie aktualności całego backendu. Początkowa enumeracja/hash wszystkich źródeł MCP wpływa na cold start, koszt niezmierzony.
+- 20.21 UNIFY — osobne orkiestracje incremental update w single_file i update_file; single-file omija lokalną exact snapshot transakcję i część authority/rollback; współdzielić granicę transakcyjną po projekcie, niekoniecznie API.
+- 20.22 EXTEND — profiler input/hydration/connect, admission/cache/domain waits, baseline, clone/checkpoint, update (różne statusy), persist/rollback, LIVE refresh/verification, diff, runtime fingerprint, projection/serialization/diagnostics; także import-time startup hash. Istniejące eventy IPC/incremental i wrapper zachować, nie sumować zagnieżdżonych czasów jako rozłącznych.
+- KEEP — fenced local candidate, exact successor snapshot+FileState, conditional registry rollback, cache eviction przy disk-ahead/rollback failure, canonical LIVE mutation i lease. Nie dowodzi to atomowości na dowolny crash.
+- Ograniczenia: wykonano tylko 2 bezpieczne walidacje (outside 1187 B i unknown_fields 481 B); brak mutujących prób runtime, bo eksperymentalna trwała rewizja po MCP-18 niepotwierdzona. Źródło pozostaje oryginalne. Testy istniejące, nie ponawiane.
+Stan i sposób dalszego prowadzenia
+20/29 discovery zamknięte z jawnymi ograniczeniami. Nie ma FINAL PASS dla implementacji powyższych usterek. Kolejne: 21 get_layer_isolation, 22 get_report_diff, 23 describe_canonical_state, 24 query_canonical_projection, 25 extract_indexed_report_context, 26 lookup_index_entries, 27 get_name_collisions, 28 contextor_fact_lineage, 29 contextor_profile_analysis. Rejestr należy uzupełniać po każdym audycie, nie zastępować skrótowym podsumowaniem. Po 29/29 deduplikacja zagadnień i mapa ownerów przed zatwierdzeniem projektu zmian. Nie rozpoczynać napraw na podstawie samego REVIEW/VERIFY bez odpowiedniej weryfikacji. Nie naruszać zakończonych mechanizmów storage i bezpieczeństwa bez nowego dowodu.
+
+Ograniczenia rekonstrukcji: pierwotne raporty MCP-01–15 dostępne w załącznikach, ale nie każda wcześniejsza wypowiedź i nie każdy dodatkowy eksperyment ma pełny zapis. MCP-16 pochodzi z raportów w rozmowie. Rejestr odtwarza wszystkie zidentyfikowane istotne problemy z dostępnego materiału, nie stanowi gwarancji odzyskania każdego wcześniejszego sformułowania ani pełnej inwentaryzacji wszystkich pól/helperów. Nie wykonano nowego discovery kodu, testów ani pomiarów. Numery 01–15 są nowe; klasyfikacje to uporządkowanie ustaleń, nie zatwierdzony projekt implementacji.
+
+=== MCP-21 — get_layer_isolation ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-21-D1 + niezależny odczyt GitHub
+przez audytora.
+
+21.01 FIX — Projektowy hardcode _LAYER_RULES
+Owner: core/reporting_engine/graph_analytics.py.
+18 reguł, w tym 17 związanych z nazwami
+pakietów Contextora. Brak neutralnej klasyfikacji
+dowolnych projektów.
+
+21.02 FIX — Hardkodowana polityka _LAYER_ORDER
+Owner: mcp/tools/get_layer_isolation.py.
+Siedem kategorii i ich ranking narzucają
+politykę architektoniczną bez danych
+o rzeczywistych zasadach projektu.
+
+21.03 FIX — Domyślna klasyfikacja adapter
+Nierozpoznane i puste identyfikatory modułów
+otrzymują adapter zamiast jawnej informacji
+o nierozpoznanej kategorii.
+
+21.04 FIX — Propagacja hardcode do innych faktów
+_classify_visibility i compute_cached_analytics
+korzystają z projektowej klasyfikacji.
+Ryzyko błędnego rozróżnienia public/internal
+w projektach innych niż Contextor.
+Powiązać ze wspólnym audytem producentów faktów.
+
+21.05 FIX — Niejednoznaczne dopasowanie prefiksów
+contextor.cli bez granicy segmentu może
+dopasowywać inne nazwy.
+Nie zastępować kolejnymi wyjątkami nazw.
+
+21.06 FIX — Nierównoważne boundary_violations
+Dedicated report stosuje hardkodowany ranking.
+Graph fallback zwraca przekroczenia granicy
+katalogowej, nie naruszenia polityki.
+Fallback zawiera evidence_scope, ale wspólna
+nazwa pola nadal oznacza odmienne fakty.
+
+21.07 FIX — Nierównoważne dependency_types
+Dedicated report: call/import/inheritance.
+Graph fallback: outbound hard/soft edges.
+Nie traktować tych liczników jako równoważnych.
+
+21.08 FIX — Brak polityki dla granicy targetu
+Dedicated branch ocenia wszystkie relacje
+obecne w matrix bez dodatkowego filtra targetu.
+Prawidłowo scope-filtered report zawiera
+relacje wewnętrzne, więc wynik nie opisuje
+koniecznie przekroczenia granicy katalogowej.
+
+21.09 FIX — Kolizje tożsamości raportów
+Lookup oparty na repo basename i layer leaf.
+Brak walidacji tożsamości repozytorium,
+pełnego layer path i rzeczywistego scope.
+Powiązać z MCP-01/17/18.
+Nie zaobserwowano konkretnej błędnej selekcji
+raportu; możliwość wynika z kodu.
+
+21.10 FIX — Historyczny raport ma pierwszeństwo
+Dedicated report wybierany bez sprawdzenia
+rewizji i freshness względem canonical state.
+Brak jawnego kontraktu historycznego źródła.
+
+21.11 FIX — Nieprawidłowa etykieta provenance
+data_source=live_canonical_graph może dotyczyć
+engine hydratowanego ze snapshotu.
+Runtime nie potwierdził konkretnej ścieżki
+snapshot dla eksperymentalnego repo.
+
+21.12 FIX — Brak kontroli świeżości grafu
+Graph fallback nie sprawdza graph freshness,
+resync_required ani właściwego provenance.
+
+21.13 FIX — Historyczne IDs a aktualny registry
+Brak powiązania generacji raportu i rejestru.
+Ryzyko niepełnej lub niewłaściwej rezolucji
+identyfikatorów; cross-revision parity
+nie zostało potwierdzone.
+
+21.14 FIX — Fałszywe ids_resolved=true
+_resolve_cluster_ids pozostawia nierozpoznane
+IDs jako tekst, a mimo to ustawia true.
+Nierozpoznane IDs w matrix mogą powodować
+pominięcie oceny relacji.
+
+21.15 FIX — Nierównoważny summary fallback
+Zwraca surowy rekord layer_index, ignorując
+fields, compact i limity.
+Nested selector może dopasować niepowiązaną
+warstwę najwyższego poziomu przez leaf name.
+Potwierdzone kodem, bez runtime witness.
+
+21.16 FIX — Utrata semantyki ścieżki
+strip("/") wykonywane przed is_absolute().
+Możliwe reinterpretowanie rooted/UNC paths.
+Brak jednoznacznego kontraktu pustego selektora,
+root, "." i "..".
+
+21.17 UNIFY — Walidacja zależna od ścieżki
+Unknown fields sprawdzane po kosztownej pracy,
+a w summary fallback ignorowane.
+Niejednolita obsługa wyjątków hydration,
+report read i registry acquisition.
+Prose errors obok JSON errors.
+
+21.18 REVIEW — Algorytm klastrowania
+Jaccard >=0.30, greedy complete linkage,
+minimum 2 moduły.
+Zachować rozróżnienie między parametrami
+algorytmicznymi a arbitralnymi ograniczeniami
+materializacji wiedzy.
+Nie utożsamiać podobieństwa konsumpcji
+artefaktów z polityką architektoniczną.
+
+21.19 FIX — Trwała utrata członków klastrów
+build_jaccard_clusters obcina gotowy klaster
+do max_cluster_size=25.
+Usunięci członkowie nie wracają do unassigned.
+Publiczne MCP nie odzyska ich z raportu.
+
+21.20 FIX — Trwała utrata wspólnych artefaktów
+shared_artifact_keys[:20].
+Pełny shared_artifact_count nie zapewnia
+dostępu do wszystkich identyfikatorów.
+Limit niezależny od budżetu outputu MCP.
+
+21.21 REVIEW — Canonical cluster reuse
+Graph fallback nie używa canonical
+shared_usage_clusters.
+Ustalić zgodność scope, producenta i freshness
+przed ewentualnym ujednoliceniem.
+Nie zakładać równoważności globalnych
+i scope-filtered klastrów.
+
+21.22 REFINE — Niejednoznaczna kompletność
+clusters.total dotyczy zapisanych klastrów,
+nie wszystkich możliwych grup.
+Zero i unavailable to różne stany wiedzy.
+Nieznane module_count nie powinno być
+automatycznie interpretowane jako zero.
+
+21.23 UNIFY — Arbitralne limity outputu
+max_clusters=8, max_boundary_violations=10,
+compact evidence=3.
+Ujemne wartości traktowane jak zero.
+Wspólny kontrakt budżetu i walidacji.
+
+21.24 FIX — Niepełne expand i output guard
+Expand odzyskuje tylko utrwalone wpisy.
+Brak pagination i allow_large_output.
+Brak gwarancji kompletnego transferu
+dużych kolekcji.
+Niepuste fields mogą ominąć globalny guard.
+
+21.25 REFINE — Późna projekcja
+Pełny odczyt raportu, hydration, registry
+i matrix/graph traversal przed fields.
+Wąski output nie oznacza wąskiej operacji.
+
+21.26 UNIFY — Diagnostyka globalna
+Miesza aktualne fakty z historycznym raportem.
+fields=[] zwraca samą diagnostykę.
+Zgodnie ze wspólnym kontraktem diagnostyka
+globalna domyślnie wyłączona.
+Zachować niezbędne lokalne ostrzeżenia.
+
+21.27 EXTEND — Brak provenance i scope
+Brak report revision, canonical revision,
+registry generation, policy source
+i jednoznacznej informacji o coverage.
+
+21.28 REFINE — Redundancja layer/report_layer
+report_layer obecnie ujawnia uproszczoną
+tożsamość lookup, a nie niezależny fakt.
+Nie usuwać informacji maskując problem
+tożsamości raportu.
+
+21.29 EXTEND — Profiler
+Oddzielne scenariusze:
+dedicated report, canonical graph,
+global summary fallback.
+Brak lokalnych pomiarów:
+normalization, report lookup, read/decode,
+hydration, registry wait/acquisition,
+ID resolution, matrix traversal,
+policy evaluation, cluster materialization,
+graph traversal, summary fallback,
+projection, serialization, diagnostics.
+Zachować wspólne atomowe operacje.
+Uwzględnić overhead profilera.
+
+RUNTIME EVIDENCE:
+13 odpowiedzi read-only.
+Wszystkie rozmiary UTF-8 zweryfikowane
+programowo przez audytora.
+
+Dedicated default: 1295 B / 510 ms.
+Bez diagnostyki: 397 B.
+Full: 1289 B / 353 ms.
+Bez diagnostyki: 391 B.
+Unlimited: 1289 B / 322 ms.
+fields=[]: 900 B / 367 ms.
+Narrow: 166 B / 275 ms.
+Nested graph fallback: 1598 B / 950 ms.
+Bez diagnostyki: 700 B.
+Contextor graph narrow: 225 B / 18827 ms.
+Contextor absolute: 121 B / 544 ms.
+
+Czasy klienta nie są pomiarami atomowymi
+ani benchmarkiem.
+
+UNKNOWN:
+Brak runtime summary-fallback witness.
+Brak runtime witness błędnego raportu
+wynikającego z kolizji basename.
+Nieznana rewizja źródłowa raportów.
+Niepotwierdzone konkretne snapshot provenance.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR CONCLUSION:
+Nie można traktować get_layer_isolation
+jako wiarygodnego arbitra polityki
+architektonicznej dowolnego projektu.
+Wymagane rozdzielenie faktów strukturalnych,
+kategorii architektonicznych, polityki
+i projekcji raportowych.
+Nie zatwierdzono jeszcze projektu rozwiązania.
+
+=== END MCP-21 ===
