@@ -3897,9 +3897,9 @@ def test_project_architecture_and_report_diff_offer_optional_bounds(
     }), encoding="utf-8")
 
     def canonical(_root, filename):
-        if filename.endswith("_summary.json"):
+        if filename == "summary.json":
             return summary_path
-        if filename.endswith("_report_diff.json"):
+        if filename == "report_diff.json":
             return diff_path
         return None
 

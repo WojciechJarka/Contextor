@@ -7,7 +7,7 @@
   "parameters": [
     "repo_path (string, required): canonical repository root.",
     "query (string, required): indexed report query or resolution input (accepts artifact ID, module ID, file path, full module::symbol key, or explicit prefix).",
-    "report_path (string, optional, default \"\"): explicit report selection path; empty string uses the canonical default report.",
+    "report_path (string, optional, default \"\"): explicit report selection path, absolute or relative to the repository root. Empty string selects only the current FULL compact artifact report in the selected repository's output namespace. Historical snapshots require explicit selection. Every selected report must pass repository-bound v4 admission.",
     "resolve_indices (boolean, default true): preserves index resolution behavior when representation is None.",
     "public_api_only (boolean, default false): filters out private symbols when true (private names excluded, zero detected consumers do not make an artifact private).",
     "max_items (integer or null, default 20): maximum number of matching artifact blocks to return; pass null for all matches.",

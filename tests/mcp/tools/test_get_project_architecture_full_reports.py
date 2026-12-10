@@ -42,7 +42,7 @@ def _install_runtime(tmp_path, monkeypatch, reports):
             encoding="utf-8",
         )
         suffix = "cycle_semantics.json" if field == "cycle_semantics" else _REPORT_SUFFIXES[field]
-        paths[f"{tmp_path.name}_{suffix}"] = path
+        paths[suffix] = path
 
     monkeypatch.setattr(
         architecture_tool.report_helpers,
@@ -712,7 +712,7 @@ def test_cycle_semantics_invalid_json_fails_closed(tmp_path, monkeypatch):
     original = architecture_tool.report_helpers.get_canonical_report
     monkeypatch.setattr(
         architecture_tool.report_helpers, "get_canonical_report",
-        lambda root, filename: path if filename.endswith("_cycle_semantics.json") else original(root, filename),
+        lambda root, filename: path if filename == "cycle_semantics.json" else original(root, filename),
     )
     result = _read_architecture(tmp_path, fields=["cycle_semantics"])
     assert result["status"] == "partial"

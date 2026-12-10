@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+from contextor.core.paths import report_io_path
 from typing import Any
 
 from contextor.core.analysis.state_manager import module_current_truth
@@ -89,7 +90,7 @@ def _load_report(
     field: str,
     suffix: str,
 ) -> tuple[Any, dict[str, Any]]:
-    filename = f"{root.name}_{suffix}"
+    filename = suffix
     try:
         path = report_helpers.get_canonical_report(root, filename)
     except Exception as exc:
@@ -125,7 +126,7 @@ def _load_report(
         }
 
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(report_io_path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         unavailable = {
             "available": False,

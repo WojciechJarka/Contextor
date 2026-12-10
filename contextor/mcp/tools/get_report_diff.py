@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from contextor.core.paths import report_io_path
 
 from contextor.mcp import query_helpers
 from contextor.mcp import report_helpers
@@ -13,7 +14,7 @@ def get_report_diff(
 ) -> str:
     root = Path(repo_path).expanduser().resolve()
     repo_name = root.name
-    diff_path = report_helpers.get_canonical_report(root, f"{repo_name}_report_diff.json")
+    diff_path = report_helpers.get_canonical_report(root, "report_diff.json")
     if not diff_path:
         return (
             f"No diff report found for '{repo_name}'. "
@@ -21,7 +22,7 @@ def get_report_diff(
             "to generate a regression diff."
         )
     try:
-        diff_data = json.loads(diff_path.read_text(encoding="utf-8"))
+        diff_data = json.loads(report_io_path(diff_path).read_text(encoding="utf-8"))
         report_diff = diff_data.get("report_diff", {})
         layers = report_diff.get("layers", {})
         layer_items, layer_total, layer_truncated = query_helpers.bounded_items(

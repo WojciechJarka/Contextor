@@ -12,7 +12,7 @@
     "cycle_semantics_component (string or null, default null): optional canonical module identity selecting exactly one visible SCC in overview or diagnostic view. It is invalid with full view or when cycle_semantics is not selected."
   ],
   "behavior": [
-    "1. Reads persisted reports without rerunning report producers or scanning source files. report_catalog always lists summary, structure, name_collisions, artifacts_compact, graph_analytics, report_diff, and cycle_semantics.",
+    "1. Reads persisted reports without rerunning report producers or scanning source files. report_catalog always lists summary, structure, name_collisions, artifacts_compact, graph_analytics, report_diff, and cycle_semantics. Default report lookup reads only current FULL reports in the selected repository's output namespace. Legacy shared-output reports and historical snapshots are not automatically substituted for missing current reports.",
     "2. fields=null preserves the original six-report selection. fields=[] returns selected_fields=[] and reports={} plus all catalog metadata and the current LIVE overlay. Explicit selections are deduplicated while preserving caller order.",
     "3. The six original required reports alone determine report_bundle_state. Missing or invalid optional cycle_semantics never makes the default six-report bundle incomplete; selecting an unavailable optional report makes the selected response partial.",
     "4. Catalog serialized_bytes and serialized_kib describe the complete persisted report, even when a reduced view is returned. They use exact serialized JSON accounting. They do not describe filesystem size or LIVE freshness.",

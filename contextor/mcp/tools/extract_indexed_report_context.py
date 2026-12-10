@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from contextor.core.paths import report_io_path
 
 from contextor.core import report_query
 from contextor.core.report_identity import ReportIdentityError, read_bound_report
@@ -21,6 +22,7 @@ def extract_indexed_report_context(
     representation: str | None = None,
 ) -> str:
     root = Path(repo_path).expanduser().resolve()
+    selected_path = None
     try:
         if representation is not None and not mcp_rep.is_supported_representation(representation):
             return json.dumps(
@@ -36,12 +38,11 @@ def extract_indexed_report_context(
             selected_path = Path(report_path).expanduser()
             if not selected_path.is_absolute():
                 selected_path = root / selected_path
-            selected_path = selected_path.resolve()
         else:
             selected_path = report_helpers.get_canonical_report(
-                root, f"{root.name}_artifacts_compact.json"
+                root, "artifacts_compact.json"
             )
-        if not selected_path or not selected_path.is_file():
+        if selected_path is None or not report_io_path(selected_path).is_file():
             return "Error: No indexed artifact report found. Run analysis or pass report_path."
 
         report, catalog = read_bound_report(selected_path, root)

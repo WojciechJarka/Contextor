@@ -26,6 +26,7 @@ def _bound_selection(tmp_path, *, large=False):
     names = [f"consumer.module_{i:03d}" for i in range(60 if large else 5)]
     artifacts = ["pkg::zeta", "pkg::alpha", "pkg::_helper", "pkg::__enter__"]
     with registry.transaction():
+        registry.get_artifact_id("pkg::zeta")
         registry.sync_with_workspace({"pkg", *names}, set(artifacts))
         ids = [registry.get_module_id(name) for name in names]
         blocks = {}

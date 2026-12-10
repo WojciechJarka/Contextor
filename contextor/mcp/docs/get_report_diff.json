@@ -11,7 +11,7 @@
     "fields (array of strings or null, default null): optional projection list of top-level keys to return; null returns the full response."
   ],
   "behavior": [
-    "1. Compares the last two consecutive canonical analysis runs before the canonical summary is overwritten.\n2. Compares consecutive runs regardless of Git commit (different working-tree states on the same commit are compared).\n3. An empty tracked diff indicates that no tracked architectural metrics changed, not that the underlying source text was identical.\n4. Changed collections are bounded by max_items.\n5. Read-only query tool; does not execute a new analysis run."
+    "1. Compares the last two consecutive canonical analysis runs before the canonical summary is overwritten.\n2. Compares consecutive runs regardless of Git commit (different working-tree states on the same commit are compared).\n3. An empty tracked diff indicates that no tracked architectural metrics changed, not that the underlying source text was identical.\n4. Changed collections are bounded by max_items.\n5. Read-only query tool; does not execute a new analysis run. The default lookup reads only the current diff report in the selected repository's FULL output namespace. It does not search historical snapshots or legacy shared-output reports."
   ],
   "freshness": [],
   "errors": [],
