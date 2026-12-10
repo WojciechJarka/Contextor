@@ -1500,3 +1500,1811 @@ Hardcode extract_api_consumers wymaga naprawy
 na poziomie producenta faktów.
 
 === END MCP-24 ===
+
+=== MCP-25 — extract_indexed_report_context ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-25-D1 + niezależny odczyt
+extract_indexed_report_context.py
+oraz report_query.py przez audytora.
+
+25.01 FIX CRITICAL — Cross-repository false facts
+Potwierdzony runtime witness.
+
+Ten sam historyczny raport eksperymentalny:
+C:\Temp\MCP16_D2_20261209_01\layer_run1_saved\
+MCP16_D2_20261209_01_pkg_artifacts_compact.json
+
+Query: A3/1
+Representation: named
+
+Przy poprawnym repo_path:
+artifact: pkg.core::answer
+definer: pkg.core
+consumers: main, pkg.__init__
+
+Przy repo_path=C:\Temp\Contextor_Repo:
+artifact:
+contextor.core.domain.lineage_facts::ExtractedSurfaceFact.__post_init__
+
+definer:
+contextor.core.reporting_engine.formatting
+
+consumers:
+contextor.core.reference.module_usage_reuse
+tests.test_h2a_complexity_regression
+
+Obie odpowiedzi:
+resolution.status=matched
+consumer_count=2
+truncated=false
+puste diagnostics.
+
+Ten sam raport został zinterpretowany
+przez registry innego repozytorium.
+Powstały fałszywe relacje semantyczne.
+Nie jest to wyłącznie hipotetyczne ryzyko.
+
+Nie rozwiązywać przez zakaz przechowywania
+raportów poza katalogiem repozytorium.
+Wymagana zgodność tożsamości raportu
+i autorytetu rozwiązującego identyfikatory.
+
+25.02 FIX — Brak zgodności definer/artifact identity
+rewrite_selected_indices niezależnie rozwiązuje
+artifact_id oraz definer_module.
+Nie sprawdza ich wzajemnej zgodności.
+Cross-repository witness wykazał,
+że moduł w pełnej nazwie artefaktu
+jest inny niż zwrócony definer_module.
+
+25.03 FIX — Brak admission kontraktu raportu
+Sprawdzane są is_file i poprawność JSON.
+Brak walidacji:
+- rodzaju raportu;
+- _format_version;
+- schema_version;
+- repository identity;
+- registry generation;
+- canonical revision.
+Niepoprawny dokument może być interpretowany
+jako pusty lub prawidłowy indexed report.
+
+25.04 FIX — Brak tożsamości generacji producenta
+Compact artifact report schema v3 nie wiąże
+raportu z generacją registry ani rewizją
+modelu kanonicznego.
+Powiązać ze wspólnym problemem report identity
+z MCP-01/17/18/21/22.
+Nie przypisywać report timestamp znaczenia,
+którego nie posiada.
+
+25.05 FIX — Historyczna interpretacja aktualnym registry
+Raport jest historyczny, ale catalog budowany
+z aktualnego live lub persistent registry.
+Brak compatibility receipt.
+Recovery dictionaries umożliwiają rozwiązanie
+niektórych identyfikatorów, ale nie dowodzą
+ich historycznego znaczenia.
+
+25.06 REVIEW — Active/recovery precedence
+Aktywne ID ma pierwszeństwo przed recovery.
+Recovered exact ID jest akceptowany,
+jeżeli występuje w raporcie.
+W przeciwnym przypadku stale_recovery_entry.
+Ustalić gwarancje ID allocation, retirement,
+rename oraz reuse w MCP-26.
+Nie potwierdzono ponownego użycia ID
+wewnątrz tego samego repozytorium.
+
+25.07 FIX — Mieszanie historycznych i aktualnych paths
+module_paths pochodzi z bieżącego engine.state
+lub discover_module_paths aktualnego workspace.
+Fallback wyprowadza ścieżkę z nazwy modułu.
+Brak historycznej tożsamości ścieżek.
+Usunięty lub przeniesiony moduł może być
+interpretowany na podstawie obecnych danych.
+
+25.08 REVIEW — Niejednoznaczna authority acquisition
+LIVE registry używany tylko przy provenance=live,
+braku resync_required i dostępnym registry.
+Inaczej persistent registry.
+module_paths może nadal pochodzić z engine.
+Brak gwarancji wspólnej generacji
+report, registry i module_paths.
+
+25.09 REFINE — Zakres compact report
+Producent zachowuje artefakty posiadające
+potwierdzonych konsumentów odrębnych od definera.
+Nie jest pełnym katalogiem symboli.
+Artefakty bez takich konsumentów są pomijane.
+Brak bloku nie oznacza braku symbolu.
+Jawnie określić producer coverage.
+
+25.10 REVIEW — Zakres zachowanych faktów
+compact_artifact_report pomija signature
+oraz puste usage categories.
+Raport zawiera historyczną projekcję
+wybranych faktów konsumpcji,
+nie pełne canonical artifact_consumption.
+Nie traktować świadomej projekcji
+automatycznie jako błędu producenta.
+Zachować rozróżnienie coverage i truncation.
+Uwzględnić MCP-24.01.
+
+25.11 FIX — Public API jako heurystyka nazewnicza
+is_public_artifact_name stosuje reguły
+underscore/dunder dla nazwy symbolu.
+Nie uwzględnia rzeczywistego __all__,
+reexports, canonical API surface
+ani semantyki widoczności klas i metod.
+public_api_only nie jest równoważne
+kanonicznemu filtrowaniu publicznego API.
+
+25.12 FIX — Nierozpoznane ID a public API filter
+Brak nazwy artefaktu zastępowany
+wartością _unresolved.
+Blok może zostać odfiltrowany jako private,
+mimo że jego rzeczywista widoczność
+jest nieznana.
+Operacja następuje przed resolution.
+Brak diagnostyki tego rodzaju pominięcia.
+
+25.13 REVIEW — Ranking resolvera
+_best_candidates preferuje in_report=True
+przed wyborem najwyższego score.
+Słabsze dopasowanie obecne w raporcie
+może wyprzedzić dokładniejsze dopasowanie
+nieobecne w raporcie.
+Następnie preferowane są aktywne IDs.
+Ustalić zgodność z intencją exact query.
+Nie zaobserwowano konkretnego błędnego
+rozstrzygnięcia tej ścieżki w runtime.
+
+25.14 KEEP — Jawna niejednoznaczność resolvera
+Zachować explicit prefixes, exact matches,
+case/path normalization, ranking,
+ambiguous i not_found.
+Fuzzy suggestions nie są automatycznie
+wybierane jako potwierdzone dopasowanie.
+Zachować użyteczne repair evidence.
+Nie utożsamiać heurystyki resolvera
+z autorytatywną identyfikacją symbolu.
+
+25.15 FIX — Identity resolution a block availability
+resolution.status=matched nie gwarantuje
+obecności bloku w wynikach.
+Blok może zostać pominięty podczas rewrite,
+public filtering albo max_items bounding.
+resolved_but_not_in_report jest użyteczne,
+ale nie obejmuje wszystkich przyczyn
+braku zwróconych danych.
+
+25.16 FIX — Utrata nierozpoznanych bloków
+rewrite_selected_indices usuwa bloki
+z nierozpoznanym artifact_id lub definer ID.
+Dotyczy również resolve_names=False.
+Indexed nie zapewnia zachowania
+oryginalnego historycznego payloadu.
+Brak rozwiązania nazwy nie oznacza,
+że utrwalony fakt powinien zostać utracony.
+
+25.17 FIX — Utrata nierozpoznanych referencji
+Consumer IDs bez rozwiązania są usuwane.
+Nested usage module IDs również mogą
+zostać usunięte wraz z rekordami.
+Oryginalny consumer_count pozostaje.
+Brak kompletnej reprezentacji
+utrwalonych nierozwiązanych danych.
+Nie utożsamiać missing resolution
+z brakiem konsumpcji.
+
+25.18 REVIEW — Typowanie nested usage references
+rewrite_nested_module_ids rozpoznaje
+identyfikatory przez regex tekstu.
+Rekurencyjnie przepisuje wartości
+list i słowników w usage.
+Nie jest to jawny schemat typowanych
+referencji dla wszystkich pól.
+Sprawdzić możliwość niepoprawnego
+przepisania innych wartości tekstowych
+oraz pozostawienia nierozpoznanych struktur.
+Brak runtime witness.
+
+25.19 FIX — Niepełne znaczenie total_artifact_count
+Licznik ustalany po base rewrite.
+Nie obejmuje bloków usuniętych
+z powodu nierozpoznanych identyfikatorów.
+truncated dotyczy tylko max_items.
+Możliwe truncated=false mimo utraty
+części pierwotnych bloków raportu.
+Rozróżnić matched, omitted i returned.
+
+25.20 FIX — Niespójność count i nested truncation
+consumer_count pozostaje oryginalny
+po odrzuceniu nierozpoznanych consumers.
+consumer_*_truncated może być true
+nawet przy evidence_limit=None.
+Nie rozróżnia ograniczenia transmisji
+od utraty podczas resolution.
+
+25.21 FIX — Niepełna agregacja diagnostics
+Explicit representation zachowuje
+omitted_blocks/dropped_references z res_base.
+Z kolejnego rewrite scala wyłącznie
+resolved_from_recovery.
+Ewentualne nowe omitted_blocks
+i dropped_references są pomijane.
+Brak dowodu konkretnej nowej straty
+w drugim rewrite przy poprawnym catalog.
+
+25.22 FIX — Representation scope parity
+Legacy named sortuje przepisane nazwy.
+Explicit representation sortuje IDs
+przed końcowym rewrite.
+Przy skończonym max_items obie ścieżki
+mogą wybrać różne zbiory artefaktów.
+Reprezentacja nie powinna zmieniać
+semantycznego zakresu zapytania.
+Potwierdzono kod, nie multi-block witness.
+
+25.23 UNIFY — Powielona implementacja outputu
+Legacy i explicit representation niezależnie
+implementują bounding, fields, nested evidence,
+expand, counts oraz diagnostics.
+resolve_indices obowiązuje tylko w legacy;
+explicit representation ma pierwszeństwo.
+Ujednolicić kontrakt bez utraty
+istniejących użytecznych funkcji.
+
+25.24 REFINE — Niepełna kontrola auto parity
+Auto porównuje listy artifact_id
+named/indexed candidates.
+Nie sprawdza pełnej równoważności
+relacji, nested usage, coverage
+i kompletności diagnostics.
+Równe IDs nie dowodzą bezstratności.
+Powiązać ze wspólnym representation contract.
+
+25.25 REFINE — Eager report acquisition
+Każde zapytanie odczytuje i dekoduje
+cały plik JSON.
+Brak offset/seek/index-backed retrieval.
+Odczyt compact report nie jest
+selektywną operacją dyskową.
+Wąski output nie oznacza wąskiego acquisition.
+
+25.26 REFINE — Eager catalog i resolver
+Każde wywołanie pozyskuje engine
+oraz pełny registry catalog.
+Persistent fallback może skanować
+aktualne pliki Python.
+Resolver i selection skanują katalog
+oraz odpowiednie bloki raportu.
+Invalid/empty query może przejść
+przez kosztowne acquisition.
+Ocenić właściwą kolejność walidacji.
+
+25.27 REFINE — Wielokrotne kopiowanie i rewrite
+Selection deep-copies matching blocks.
+Legacy przepisuje wszystkie przed max_items.
+Explicit wykonuje pełny base rewrite,
+następnie bounding i kolejny rewrite.
+Auto buduje named/indexed candidates,
+serializuje oba dla size negotiation,
+a następnie może zbudować named ponownie.
+Późna fields projection nie eliminuje
+większości wcześniejszej pracy.
+
+25.28 REFINE — Redundancja representation negotiation
+Próg AUTO_NEGOTIATION_MIN_BYTES_SAVED=512.
+Decision evidence ograniczone przez [:3].
+Powielone pełne request templates.
+Indexed może być większe od named.
+Auto generuje dodatkową pracę i czasami retry.
+Nie usuwać negocjacji automatycznie.
+Ujednolicić po inventory wszystkich narzędzi.
+
+25.29 FIX — Nieograniczona ambiguity
+Resolution matches/suggestions nie podlegają
+limitowi max_items.
+Runtime query="__init__" zwróciło
+110 kandydatów i 37087 B,
+mimo artifact_count=0 i wąskich fields.
+Przekroczono próg 15360 B bez guard.
+Brak pagination kandydatów.
+Nie rozwiązywać przez arbitralny top-N
+ukrywający istniejącą niejednoznaczność.
+
+25.30 FIX — Nieograniczone selection i diagnostics
+selection jest budowane przed rewrite
+i ograniczeniem artifacts.
+Może opisywać wszystkie dopasowane bloki,
+nawet gdy max_items=0.
+diagnostics również pozostają nieograniczone.
+Brak spójnego budżetu całej odpowiedzi.
+Rozróżnić potrzebne evidence
+od redundantnej reprezentacji.
+
+25.31 UNIFY — Ograniczenia kolekcji
+max_items=20
+evidence_limit=3.
+None usuwa odpowiedni limit.
+Wartości ujemne są interpretowane jako zero.
+Brak jednolitej walidacji wartości.
+Limity nie obejmują całego nested usage.
+Powiązać ze wspólnym output budget
+i rozdzieleniem semantic scope od transmisji.
+
+25.32 FIX — Brak rzeczywiście bezstratnego retry
+Expand powstaje tylko przy nested truncation.
+Top-level truncation samodzielnie
+nie generuje instrukcji kontynuacji.
+retry_fully_lossless ustawia limity None,
+ale nie przywraca:
+- omitted_blocks;
+- dropped_references;
+- unresolved historical IDs;
+- producer exclusions.
+Nie zapewnia tej samej generacji danych.
+Może przekroczyć output budget.
+Nazwa retry_fully_lossless jest nieuzasadniona
+bez spełnienia tych gwarancji.
+
+25.33 FIX — Brak kompletnej paginacji
+Brak allow_large_output, cursor i continuation.
+Niepuste fields mogą ominąć globalny guard.
+Brak gwarantowanego transferu
+pełnych bloków i list resolvera.
+Nie ograniczać ochrony rozmiaru
+wyłącznie do artifacts.
+
+25.34 UNIFY — Globalna diagnostyka i fields
+Legacy otrzymuje global diagnostics.
+Explicit representation nie otrzymało
+tej diagnostyki w zaobserwowanych odpowiedziach.
+Legacy fields=[]: diagnostics-only.
+Explicit named fields=[]: representation-only.
+Historyczny raport nie powinien być
+niejawnie oceniany bieżącą diagnostyką.
+Powiązać ze wspólnym kontraktem wrappera.
+
+25.35 REFINE — Redundancja identyfikatorów i nazw
+artifact_id/nazwa powtarzane w:
+resolution, artifacts, selection,
+recovery diagnostics.
+Named i indexed nadal zawierają
+część tych samych nazw i identyfikatorów.
+Ocenić możliwość bezstratnej kompresji.
+Zachować jawne roles:
+defined_here, consumed_here, matched_artifact.
+
+25.36 UNIFY — Błędy i biblioteka pól
+Missing report i wyjątki zwracane jako prose.
+Unsupported representation i unknown fields
+zwracane jako strukturalne JSON errors.
+Legacy allowlist zależy od result keys,
+explicit korzysta z osobnego domain_allowed.
+Walidacja fields następuje po acquisition.
+Powiązać z kanoniczną biblioteką pól
+oraz LLM_FALLBACK_INTEGRITY.
+
+25.37 EXTEND — Provenance i completeness
+data_source zawiera wyłącznie report path.
+Brak:
+report identity,
+repository identity,
+report revision,
+registry generation,
+compatibility receipt,
+producer coverage,
+resolution completeness.
+Nie można wiarygodnie powiązać
+historycznych wyników z lookup_index_entries.
+Przekazać do MCP-26.
+
+25.38 EXTEND — Profiler
+Oddzielić scenariusze:
+legacy named,
+legacy indexed,
+explicit named,
+explicit indexed,
+auto direct,
+auto decision.
+
+Brak lokalnych pomiarów:
+report path resolution,
+report read/JSON decode,
+engine acquisition/hydration,
+registry/catalog acquisition,
+filesystem module-path discovery,
+public API filtering,
+identity resolution,
+fuzzy ranking,
+block selection,
+deep copy,
+pierwszy i drugi rewrite,
+recovery lookup,
+diagnostics aggregation,
+consumer bounding,
+field validation/projection,
+candidate construction,
+size negotiation,
+serialization,
+output guard i transport.
+
+Uwzględnić współdzielone operacje
+report_query używane przez GUI i MCP.
+Oddzielić inclusive i exclusive durations.
+Uwzględnić overhead profilera.
+
+RUNTIME EVIDENCE:
+31 odpowiedzi read-only.
+Wszystkie rozmiary UTF-8 niezależnie
+zweryfikowane programowo przez audytora.
+
+Exp module: 2091 B / 395 ms.
+Bez diagnostyki: 1193 B.
+
+Exp artifact: 2087 B / 351 ms.
+Bez diagnostyki: 1189 B.
+
+Exp file: 2090 B / 339 ms.
+Bez diagnostyki: 1192 B.
+
+Legacy indexed: 2027 B / 322 ms.
+Bez diagnostyki: 1129 B.
+
+Explicit named: 1171 B / 306 ms.
+Explicit indexed: 1201 B / 253 ms.
+Auto: 1209 B / 253 ms.
+Auto wybrało named.
+
+Full evidence named: 1171 B / 262 ms.
+Narrow fields: 466 B / 280 ms.
+Named fields=[]: 31 B / 266 ms.
+Legacy fields=[]: 900 B / 377 ms.
+Bez diagnostyki: 2 B.
+
+Historical absolute: 1191 B / 314 ms.
+Historical relative: 1191 B / 316 ms.
+Cross-repository: 1453 B / 462 ms.
+Potwierdzony false-fact witness.
+
+Unknown query: 1420 B / 333 ms.
+Empty query: 1382 B / 346 ms.
+Outside file query: 1459 B / 808 ms.
+
+max_items=0: 899 B / 269 ms.
+max_items=-1: 899 B / 253 ms.
+Top-level truncated=true, brak expand.
+
+evidence_limit=0: 1752 B / 329 ms.
+evidence_limit=-1: 1752 B / 278 ms.
+Zero consumers, nested truncation, expand.
+Full evidence jest mniejsze o 581 B.
+
+Ambiguous __init__: 37087 B / 4934 ms.
+110 resolution matches.
+0 artifact blocks.
+fields=["resolution","artifact_count"].
+Guard nie zatrzymał odpowiedzi.
+Rozmiar 36.22 KiB.
+
+Private symbol query: 586 B / 669 ms.
+Public filter: 586 B / 550 ms.
+Symbol nieobecny już w compact report.
+Nie jest to witness utraty przez public filter.
+
+Unknown fields: 290 B / 249 ms.
+Bad representation: 180 B / 212 ms.
+Missing report: 74 B / 210 ms.
+
+Czasy klienta nie są pomiarami atomowymi
+ani benchmarkiem.
+
+HANDOFF MCP-26:
+lookup_index_entries.
+
+Zbadać:
+- repository namespace identyfikatorów;
+- registry generation;
+- aktywne i recovered IDs;
+- retirement, reuse i rename invariants;
+- historyczną rozwiązywalność ID;
+- zgodność lookup z generacją producenta;
+- batch lookup;
+- koszty acquisition;
+- output budget i continuation.
+
+Nie powtarzać pełnego inventory report_query
+ani audytu private storage.
+
+UNKNOWN:
+Brak runtime recovered-ID witness.
+Brak historycznego rename/delete witness.
+Nieustalona pełna polityka ID reuse.
+Niepotwierdzona same-repository
+cross-generation identity parity.
+Brak multi-block representation parity witness.
+Brak runtime novel loss w drugim rewrite.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR CONCLUSION:
+Narzędzie jest użyteczne jako selektor
+bloków utrwalonego raportu.
+
+Nie zapewnia obecnie wiarygodnej
+historycznej interpretacji faktów
+bez zgodności raportu i registry.
+
+Cross-repository false facts są
+potwierdzonym krytycznym defektem.
+Wspólny resolver i mechanizm reprezentacji
+wymagają kontroli tożsamości,
+kompletności oraz budżetu.
+
+Zachować użyteczne resolution statuses,
+explicit prefixes, ambiguity i fuzzy suggestions.
+
+Nie zatwierdzono jeszcze projektu rozwiązania.
+
+=== END MCP-25 ===
+
+=== MCP-26 — lookup_index_entries ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-26-D1; bez ponownego discovery.
+
+KLASY DOWODÓW:
+DIRECT_EVIDENCE — zachowane odpowiedzi runtime.
+CODE_PATH_PROVED — prześledzona ścieżka kodu.
+CONTRACT_PROVED — istniejące testy i dokumentacja.
+INFERENCE — konsekwencja wymagająca dalszej weryfikacji.
+UNKNOWN — brak wystarczającego dowodu.
+
+26.01 FIX — Brak walidacji gramatyki ID
+CODE_PATH_PROVED: lookup nie używa wspólnych
+MODULE_ID_RE ani ARTIFACT_ID_RE.
+Malformed ID zwraca missing zamiast
+odrębnego błędu składni.
+
+26.02 UNIFY — Niespójna normalizacja ID
+CODE_PATH_PROVED: wybór rodziny przez
+upper().startswith("A"); artefakt jest
+uppercased, moduł zachowuje zapis.
+Reguła różni się od wspólnego resolvera.
+
+26.03 FIX — Whitespace
+DIRECT_EVIDENCE: " A3/1 " jest missing.
+Nie ma strip; poprawny A3/1 jest active.
+
+26.04 REFINE — Niejawna deduplikacja kluczy
+DIRECT_EVIDENCE: powtórzony "3/1" pojawia
+się raz w wynikowym obiekcie JSON.
+CODE_PATH_PROVED: result[str(id_)] nadpisuje
+wartość bez zachowania wielokrotności.
+
+26.05 REFINE — Warianty wielkości liter
+DIRECT_EVIDENCE: "a3/1" i "A3/1" mają
+oddzielne klucze, choć oba wskazują
+ten sam aktywny artefakt.
+
+26.06 REFINE — Koszt pustego wejścia
+DIRECT_EVIDENCE: ids=[] zwróciło {} / 236 ms.
+CODE_PATH_PROVED: pełne pozyskanie catalog
+poprzedza iterację po IDs.
+
+26.07 REVIEW — Persistent registry authority
+CODE_PATH_PROVED: narzędzie zawsze używa
+catalog_from_registry, nie LIVE registry.
+
+26.08 FIX — Brak canonical revision
+Odpowiedź nie zawiera LIVE canonical revision
+ani potwierdzenia zgodności z aktualnym LIVE.
+
+26.09 FIX — Brak resync_required gate
+Narzędzie nie sprawdza resync_required.
+Persistent active nie dowodzi świeżości LIVE.
+
+26.10 FIX — Brak namespace/generation
+Brak repo_id, expected repository identity,
+registry generation i receipt w odpowiedzi.
+
+26.11 FIX — ID nie są globalnie unikalne
+DIRECT_EVIDENCE: A3/1 i 3/1 są active
+w obu repozytoriach, z różnymi nazwami.
+Powiązać z false-fact witness MCP-25.01.
+
+26.12 REFINE — Znaczenie active
+active oznacza wpis w odczytanym persistent
+registry, nie atest istnienia symbolu
+w bieżącym kodzie ani tej samej rewizji.
+
+26.13 REVIEW — Znaczenie recovery
+recovery to zachowane mapowanie ID→nazwa.
+Nie dowodzi ciągłości semantycznej symbolu.
+
+26.14 FIX — Niejednoznaczne missing
+missing łączy malformed, unknown,
+GC-deleted, wrong repository oraz
+brakującą/uszkodzoną wiedzę registry.
+DIRECT_EVIDENCE: bad, A999999/1 i ""
+otrzymały tę samą klasyfikację.
+
+26.15 REVIEW — Fizyczne skutki odczytu
+CODE_PATH_PROVED: constructor uruchamia
+ensure_repository_identity i recovery
+transaction; lock file jest otwierany.
+Read transaction nie wykonuje zwykłego
+commitu, ale nie jest gwarantowanie
+bezskutkowy fizycznie. Missing-repo
+runtime pominięto z powodu ryzyka zapisu.
+
+26.16 REVIEW — Puste fallback structures
+CODE_PATH_PROVED: brak/uszkodzenie JSON
+w _load_json może zwrócić pustą strukturę
+schematu; lookup może wówczas dać missing
+bez ujawnienia niedostępności źródła.
+
+26.17 REVIEW — Współistnienie generacji slotu
+CODE_PATH_PROVED: restore z recovery sprawdza
+pełne ID, nie zajętość slotu. Możliwe są
+aktywne pełne IDs tego samego slotu
+z różnymi generacjami. Nie jest to
+kolizja pełnego ID ani zaobserwowany
+stan produkcyjny; bez automatycznej
+klasyfikacji jako defekt.
+
+26.18 REVIEW — Restore checkpoint
+CODE_PATH_PROVED: restore_checkpoint może
+transakcyjnie przywrócić wcześniejszy
+stan rejestru. Brak wersji w lookup
+utrudnia rozpoznanie cofnięcia authority.
+
+26.19 REVIEW — Rejestracja referencji
+W przeszukanych źródłach nie znaleziono
+produkcyjnego call site dla
+register_report_references ani
+unregister_report_references; istnieją testy.
+To inventory kodu, nie dowód braku
+zewnętrznych integratorów.
+
+26.20 FIX — Historyczne ID a GC
+CODE_PATH_PROVED: GC usuwa niechronione
+recovery po przekroczeniu progów.
+Zachowany raport może potrzebować mapowania,
+którego nie chroni output_references.
+
+26.21 FIX — Brak trwałego report binding
+output_references jest kluczowany przez
+report_name. Brak powiązania z hashem,
+generacją, repository identity lub
+przeniesioną kopią raportu.
+
+26.22 UNIFY — Cross-tool ID authority
+MCP-25 używa historycznego reportu
+i aktualnego catalog; narzędzia specialist
+mogą emitować IDs LIVE lub persistent.
+lookup zawsze dekoduje przez persistent.
+Brak wspólnego receipt zgodności.
+Decyzja przekrojowa, nie izolowany
+patch lookup_index_entries.
+
+26.23 REFINE — Dwukrotny load
+CODE_PATH_PROVED: constructor ładuje siedem
+rodzin; read_transaction ponawia recovery
+i load pod blokadą w jednym wywołaniu.
+
+26.24 REFINE — Wszystkie rodziny
+module_paths={} pomija skan workspace,
+lecz constructor i read_transaction
+odczytują wszystkie słowniki niezależnie
+od rodzaju i liczby IDs.
+
+26.25 REFINE — Powtarzana serializacja
+Pełny output jest serializowany przed cap.
+largest_fitting_prefix serializuje
+kolejne prefiksy podczas binary search.
+
+26.26 REFINE — Pełna materializacja
+Cała mapa wyników i jej JSON powstają
+przed bounding; limit dotyczy transmisji,
+nie acquisition ani lookup.
+
+26.27 FIX — Duplicates a liczniki
+requested_count liczy wejściową listę,
+returned_count unikalne klucze prefiksu.
+Przy duplikatach te liczby nie opisują
+tej samej jednostki.
+
+26.28 FIX — Kolizja _output
+Jeśli ID wejściowe tworzy klucz "_output",
+auto-bounding jest pomijany; działa
+dopiero generic confirmation guard.
+Ten przypadek wynika z kodu, bez witness.
+
+26.29 FIX — Continuation bez generation
+Brak cursor/offset i registry-generation pin.
+Suffix można wyznaczyć z oryginalnej
+listy tylko przy jednoznacznej kolejności
+unikalnych IDs; kolejne wywołanie może
+odczytać inną generację.
+
+26.30 FIX — Niepełny retry dla LLM
+retry zawiera jedynie allow_large_output=true.
+Nie przenosi repo_path, IDs, namespace
+ani generation; agent musi zachować
+oryginalny request i kontekst.
+
+26.31 REFINE — Redundancja active
+Dla jednorodnej listy poprawnych,
+aktywnych IDs status=active powtarza się
+w każdym rekordzie. Zachować możliwość
+rozróżniania active/recovery/missing
+w mieszanym batchu.
+
+26.32 EXTEND — Profiler
+Brak atomowych pomiarów faz:
+repo resolution, identity admission,
+identity lock wait, registry lock wait,
+transaction recovery, file read/decode,
+in-RAM repair, catalog copies,
+normalization/deduplication, lookup,
+pełna serializacja, UTF-8 sizing,
+prefix build i binary search, guard,
+transport. Oddzielić single/batch
+oraz normal/bounded/allow_large_output.
+Uwzględnić overhead profilera.
+
+INPUT CONTRACT:
+repo_path, ids:list[str], allow_large_output=false.
+Brak limitu liczby IDs jest wartościowy.
+Lowercase artifact ID normalizowany tylko
+do lookup; oryginalny klucz pozostaje.
+Whitespace nie jest usuwany.
+Nieznany poprawny i malformed ID → missing.
+Pusta lista → {} po pełnym acquisition.
+
+HELPER INVENTORY:
+lookup_index_entries, catalog_from_registry,
+catalog_from_registry_state,
+registry_maps_from_state,
+PersistentIdentityRegistry.__init__,
+read_transaction, _recover_transaction,
+_load_all, _repair_kind,
+largest_fitting_prefix, guard_large_output.
+Wspólny resolver ID regex nie jest wywołany.
+
+OUTPUT FIELD INVENTORY:
+Mapowanie oryginalny ID → {name,status}.
+name=null dla missing.
+status=active|recovery|missing.
+Przy bounding: _output.auto_bounded,
+full_output_bytes, warning_threshold_bytes,
+requested_count, returned_count, retry.
+Przy oversized single entry:
+confirmation_required z instrukcją retry.
+Brak repo_id, registry generation,
+canonical_revision, freshness i cursor.
+
+AUTHORITY AND RETENTION:
+Repozytorium ma centralny repo_id,
+lecz tekstowe IDs go nie zawierają.
+Registry odczytywany pod read_transaction,
+a lookup nie używa LIVE.
+GC działa przy artifact pipeline;
+domyślne progi recovery: moduły 250 KiB,
+artefakty 100 KiB. Chroni wyłącznie
+wpisy w output_references.
+Przy samych chronionych IDs mapa może
+przekroczyć próg. Ponowna serializacja
+po każdym usunięciu zwiększa koszt.
+Nie usuwać GC automatycznie.
+
+CROSS-TOOL CONTRACT:
+MCP-25 cross-repository false facts
+zostały potwierdzone osobno przez lookup:
+eksperyment A3/1=pkg.core::answer,
+3/1=pkg.core;
+Contextor A3/1=
+contextor.core.domain.lineage_facts::
+ExtractedSurfaceFact.__post_init__,
+3/1=contextor.core.reporting_engine.formatting.
+get_project_architecture i
+extract_indexed_report_context czytają
+utrwalone raporty; get_module_context,
+get_module_blast_radius,
+get_artifact_blast_radius,
+get_artifacts_for_module,
+lookup_artifact_by_symbol,
+get_symbol_lineage i
+get_layer_isolation mogą korzystać
+z bieżącego LIVE/persistent authority.
+lookup nie atestuje zgodności tych źródeł.
+
+EXECUTION COST:
+Każde wywołanie pozyskuje full catalog
+i dwa razy ładuje registry family files.
+module_paths={} eliminuje
+discover_module_paths i skan *.py,
+nie odczyt całego registry.
+ids=[] nadal płaci acquisition.
+Batch współdzieli acquisition raz;
+brak benchmarku porównawczego.
+
+OUTPUT BUDGET:
+Próg 15360 UTF-8 B; bez arbitralnego
+max_ids. Pełny JSON i rozmiar powstają
+przed auto-bounding. Minimalny prefix=1.
+allow_large_output=true zwraca pełną mapę
+bez _output. ensure_ascii=True może
+zwiększać rozmiar nazw nie-ASCII.
+Brak generation-pinned continuation.
+
+RUNTIME EVIDENCE:
+8 read-only MCP responses. Dokładne
+argumenty, raw outputs i czasy klienta
+pozostają w MCP-26-D1 walkthrough
+zastąpionym tym rejestrem; wartości
+kontrolne audytu:
+- exp mixed: 263 B / 236 ms;
+- normalization/errors: 447 B / 218 ms;
+- ids=[]: 2 B / 236 ms;
+- Contextor A3/1+3/1: 226 B / 576 ms;
+- experiment A3/1+3/1: 137 B / 168 ms;
+- 240 IDs default: 15305 B / 512 ms,
+  123 returned, full_output_bytes=29087;
+- 240 IDs allow_large_output=true:
+  29087 B / 481 ms;
+- suffix 117 IDs: 14009 B / 447 ms.
+Prefix+suffix porównano programowo
+z pełną mapą: identyczne dla tego
+stabilnego okna odczytu.
+Czasy klienta nie są profilerem.
+
+UNKNOWN:
+Brak recovered-ID runtime witness.
+Brak missing-repo runtime z powodu
+ryzyka utworzenia centralnej identity.
+Brak runtime pending-transaction recovery.
+Brak atestacji LIVE/persistent parity.
+Brak dowodu produkcyjnego współistnienia
+aktywnych generacji jednego slotu.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR DECISION:
+Zachować funkcjonalność batch lookup
+bez arbitralnego limitu IDs.
+Ujednolicić kontrakt tożsamości ID,
+uprościć reprezentację outputu,
+rozdzielić istotne stany negatywne,
+zapewnić wiarygodną kontynuację,
+ograniczyć redundantne acquisition
+i rozszerzyć atomowe pokrycie profilera.
+Konkretny projekt odroczyć do syntezy
+MCP-01–29. Powiązać MCP-25/26 jako
+jedno zagadnienie autorytetu ID.
+
+=== END MCP-26 ===
+
+=== MCP-27 — get_name_collisions ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-27-D1; bez ponownego discovery.
+
+KLASY DOWODÓW:
+DIRECT_EVIDENCE — zachowane odpowiedzi MCP
+i istniejący raport name_collisions.
+CODE_PATH_PROVED — prześledzona implementacja.
+CONTRACT_PROVED — istniejący kontrakt/test.
+INFERENCE — wniosek bez runtime witness.
+UNKNOWN — nierozstrzygnięte granice.
+
+27.01 REVIEW — Mechanizm wykrywa powtarzające się
+nazwy deklaracji między modułami, a nie dowiedzione
+konflikty przestrzeni nazw Pythona.
+
+27.02 FIX — Myląca interpretacja NAME_COLLISION
+jako rzeczywistego konfliktu semantycznego.
+
+27.03 FIX — Hardkodowane wykluczenia nazw w _ignore:
+main, run, visit_*, get, add, build oraz nazwy
+rozpoczynające się od podkreślenia.
+Zachowaj dokładną semantykę reguł z discovery.
+Nie uznawaj automatycznie konwencji prywatności
+za błędną; problemem jest brak kontekstu semantycznego.
+
+27.04 REVIEW — Brak uwzględnienia __all__
+i rzeczywistej powierzchni eksportowej modułu.
+
+27.05 REVIEW — Brak importów, aliasów i reexportów
+w zbiorze analizowanych deklaracji.
+
+27.06 REVIEW — Ograniczenie do wybranych deklaracji
+top-level, w tym zmiennych o nazwach uppercase.
+Brak metod, funkcji zagnieżdżonych i deklaracji
+w przestrzeniach nazw klas.
+
+27.07 REVIEW — Grupowanie według (name,type)
+nie uwzględnia możliwych konfliktów różnych
+rodzajów artefaktów w tej samej przestrzeni nazw.
+
+27.08 REVIEW — Brak analizy wykonalności gałęzi
+warunkowych i rzeczywistej kolejności wiązań.
+
+27.09 REVIEW — Wielokrotne deklaracje w obrębie
+jednego modułu nie tworzą samodzielnie grupy.
+
+27.10 FIX — Identyczność znormalizowanego tekstu
+ast.unparse nie jest równoważnością semantyczną.
+Zachować rozróżnienie tych pojęć.
+
+27.11 FIX — Brak dowodu wspólnej przestrzeni nazw
+konsumenta, konfliktu importowego lub dostępu.
+
+27.12 FIX — code_snippets/conflicting_code
+kluczowane przez moduł nadpisują wcześniejsze
+wystąpienia deklaracji w tym samym module.
+Klasyfikacja może opierać się na dowodach
+nieobecnych w końcowej reprezentacji kodu.
+
+27.13 REVIEW — Brak stabilnej tożsamości
+wystąpienia i artefaktu w grupie kolizji.
+
+27.14 REFINE — Liczniki dotyczą grup deklaracji,
+nie liczby symboli, wystąpień ani konfliktów runtime.
+
+27.15 FIX — Severity jest heurystyką długości kodu
+i rodzaju artefaktu, nie dowodem zagrożenia.
+
+27.16 FIX — attention_required=true również
+dla grup identycznych definicji, bez oceny
+rzeczywistej potrzeby interwencji.
+
+27.17 FIX — attention_required=false dla
+niedostępnej wiedzy nie dowodzi braku problemów.
+
+27.18 FIX — Nieprawidłowy collision_type daje
+fresh zero zamiast błędu walidacji.
+artifact_type również nie ma walidacji
+dopuszczalnych wartości.
+
+27.19 REFINE — Filtr module wymaga dokładnej,
+case-sensitive nazwy modułu.
+Brak rozwiązywania alternatywnych reprezentacji
+i wskazówek dla nieznanego modułu.
+
+27.20 REFINE — Redundancja parametrów
+conflicting_only, identical_only, collision_type.
+Zachować ich rzeczywistą semantykę.
+
+27.21 FIX — Dokumentacja sugeruje canonical LIVE,
+podczas gdy engine może pochodzić również
+z cache lub snapshot.
+
+27.22 FIX — Brak canonical_revision,
+provenance i workspace_sync w odpowiedzi.
+
+27.23 REVIEW — Fresh zero dotyczy zakresu
+modelu kolizji, a nie dowodu kompletnej
+poprawności przestrzeni nazw workspace.
+Eksperymentalny fresh zero współistnieje
+z jednym błędem składni.
+
+27.24 UNIFY — Różnice autorytetu i zakresu
+między MCP, persisted reports, layer health,
+single-file context oraz global diagnostics.
+
+27.25 REVIEW — Layer health stosuje ALL modules
+i wyklucza identical, natomiast module filter
+w get_name_collisions stosuje ANY module.
+Nie są to automatycznie sprzeczne wyniki.
+
+27.26 REVIEW — Zgodne wartości liczników
+raportu i MCP nie dowodzą tej samej generacji
+ani identyczności zbioru rekordów.
+
+27.27 FIX — Indexed usuwa nazwę symbolu,
+lokalizację, message i kod.
+Rekordy różnych nazw mogą być informacyjnie
+nierozróżnialne poza result_index.
+
+27.28 FIX — result_index jest pozycją w lokalnym
+zbiorze po filtrowaniu i sortowaniu.
+Nie jest stabilnym ID ani kluczem lookup.
+
+27.29 REFINE — Named i bounded mają te same
+pola szczegółowe. Ujednolicić mechanizm
+reprezentacji podczas wspólnej syntezy.
+
+27.30 REFINE — Brak niezależnej projekcji
+pól outputu i konfiguracji ich kolejności.
+
+27.31 REFINE — Redundancja nazw modułów
+w modules, message, symbol_details
+oraz conflicting_code.
+
+27.32 REFINE — Powtarzanie artifact_type,
+severity, is_identical i collision_type.
+Zachować informację, usunąć redundancję
+tam, gdzie pola są semantycznie zależne.
+
+27.33 REFINE — Powtarzanie identycznych
+fragmentów kodu dla każdego modułu.
+
+27.34 REFINE — Domyślny limit 20 rekordów
+nie wynika z rzeczywistego rozmiaru outputu.
+Preferować wspólny konfigurowalny budżet.
+
+27.35 FIX — Auto zmienia reprezentację named
+na indexed, tracąc kluczową informację
+o nazwie symbolu.
+
+27.36 FIX — Sortowanie MCP nie uwzględnia
+priorytetu severity jako pierwszego kryterium.
+Ograniczenie strony może ukryć ważniejsze grupy.
+To konsekwencja ścieżki kodu, nie zaobserwowany
+przypadek critical w badanym repozytorium.
+
+27.37 FIX — truncated ma różne znaczenie
+w detail, summary i nonfresh.
+Nie jest jednoznacznym statusem kompletności.
+
+27.38 FIX — Summary może mieć truncated=true,
+has_more=false i next_offset=null mimo
+istnienia pasujących rekordów.
+
+27.39 FIX — estimated_full_bytes pozostaje null.
+Pole nie realizuje deklarowanej funkcjonalności.
+
+27.40 REFINE — allow_large_output steruje
+budżetem transmisji, nie znosi limitu strony.
+Kontrakt musi jasno rozróżniać te ograniczenia.
+
+27.41 FIX — Paginacja offset/next_offset
+nie jest związana z rewizją modelu.
+Brak gwarancji kompletnej kontynuacji
+przy zmianie zbioru wyników.
+
+27.42 REVIEW — min_count=0 może doprowadzić
+do pustego ograniczonego prefiksu.
+Zachować ustaloną ścieżkę generic guard
+i brak runtime witness tego przypadku.
+
+27.43 FIX — Niekompletne instrukcje retry:
+brak repo_path, filtrów, offsetu i rewizji.
+
+27.44 FIX — Guidance automatycznie sugeruje
+rerun analyze_project niezależnie od przyczyny
+stale/deferred/unavailable.
+Brak diagnostycznie uzasadnionej ścieżki naprawy.
+
+27.45 REFINE — Broad diagnostics_summary
+jest materializowane niezależnie od potrzeby.
+Diagnostyka niezwiązana z kolizjami
+obciąża również puste wyniki.
+
+27.46 REFINE — Wrapper dodaje diagnostykę
+nawet do błędów walidacji parametrów.
+
+27.47 REFINE — diagnostics_summary zawiera
+globalne severity subcounts=null, podczas
+gdy severity_counts opisuje filtrowany zbiór.
+To nie jest udowodniona sprzeczność faktów;
+problem dotyczy niekompletnej reprezentacji
+globalnej i redundancji pól.
+
+27.48 REFINE — Powielanie liczników,
+availability i attention między wynikiem
+specjalistycznym a diagnostics_summary.
+Uwzględnić różny zakres filtrów.
+
+27.49 REFINE — Brak domyślnego OFF
+dla opcjonalnej szerokiej diagnostyki.
+Nie usuwać informacji koniecznych
+do określenia autorytetu wyniku.
+
+27.50 REFINE — Kopiowanie całego zbioru
+state.collisions i pełne skanowanie
+niezależnie od żądanej strony.
+
+27.51 REFINE — Powtarzane tworzenie zbiorów
+module nodes i sortowanie nazw modułów.
+
+27.52 REFINE — Wielokrotne przebiegi
+dla filtrów, severity i agregacji liczników.
+
+27.53 REFINE — Pełne sortowanie matched,
+również przy żądaniu summary lub małej strony.
+
+27.54 REFINE — Auto materializuje i serializuje
+ciężki named output przed przejściem
+na indexed, odrzucając wcześniejszą pracę.
+
+27.55 REFINE — Pełna materializacja strony
+przed ustaleniem dopuszczalnego rozmiaru.
+
+27.56 REFINE — Wielokrotna serializacja
+podczas largest_fitting_prefix
+oraz dodatkowe JSON decode.
+
+27.57 REVIEW — Aktualizacja inkrementalna
+dotkniętych collision_facts prowadzi do
+ponownego obliczania wszystkich grup.
+Zachować informację jako zagadnienie kosztu
+producenta, nie per-request tool defect.
+
+27.58 EXTEND — Brak atomowego profilowania:
+- root resolution;
+- engine acquisition/hydration;
+- family availability gate;
+- kopiowanie i skanowanie zbioru;
+- poszczególne filtry;
+- severity i fallback;
+- sort-key construction;
+- sortowanie;
+- agregacja liczników;
+- page selection;
+- named/indexed detail projection;
+- diagnostics_summary;
+- JSON serialization;
+- UTF-8 sizing;
+- auto discarded candidate;
+- prefix construction/binary search;
+- JSON decode;
+- output guard;
+- wrapper/transport.
+
+Rozróżnić profilowanie producenta collision_facts,
+FULL, incremental i hydration od wykonania MCP.
+Uwzględnić istniejący zakres
+canonical_materialization.collision_canonicalization,
+inclusive/exclusive timing i overhead profilera.
+
+INPUT CONTRACT:
+repo_path wymagany; severity=null albo
+critical|warning|info; artifact_type,
+collision_type i module są dokładnymi
+filtrami bez walidacji dopuszczalnych
+wartości (module case-sensitive).
+conflicting_only i identical_only są
+wzajemnie wykluczające; oba domyślnie false.
+representation=auto|summary|bounded|
+indexed|named, domyślnie auto.
+offset>=0, domyślnie 0.
+limit>0 albo null, domyślnie 20.
+allow_large_output=false domyślnie;
+nie zmienia limit.
+Walidacja severity, representation,
+offset, limit i wzajemnego wykluczenia
+flag następuje przed engine acquisition.
+Niedostępny model zwraca counts=null,
+availability=unavailable i guidance,
+nie fałszywe zero.
+
+HELPER INVENTORY:
+get_name_collisions, _severity, _sort_key,
+_detail, _error_payload;
+mcp_runtime.get_or_init_engine;
+diagnostics.diagnostics_summary;
+largest_fitting_prefix, guard_large_output;
+PublicSymbolCollector,
+extract_module_collision_facts,
+extract_repository_collision_facts,
+resolve_collision_candidate_codes,
+materialize_canonical_collision_facts,
+compute_collisions_from_facts,
+validate_name_collisions;
+generate_collisions_report,
+formatting._collision_severity.
+MCP czyta gotową listę state.collisions;
+nie parsuje źródeł podczas zwykłego
+wykonania narzędzia.
+
+PRODUCER AND AUTHORITY:
+FULL produkuje collision_facts z AST,
+a kompletność domeny warunkuje
+canonical collisions_state=fresh.
+Incremental aktualizuje/usuwia facts
+dotkniętego modułu i przelicza grupy.
+Hydration może odtworzyć listę w RAM
+z kompletnych faktów, bez source I/O.
+resync_required wymusza stale.
+Cached/snapshot engine jest możliwy;
+odpowiedź nie atestuje rewizji ani
+provenance. Fresh zero jest ograniczone
+do zakresu kanonicznego modelu.
+
+CROSS-TOOL CONTRACT:
+Istniejący persisted report miał 30 grup,
+9 identical, 21 conflicting, 30 warning;
+bieżący MCP zwrócił te same liczniki.
+Równość liczb nie dowodzi tej samej rewizji.
+get_project_architecture czyta raport;
+get_analysis_status może łączyć historię
+z aktualną diagnostyką; layer health
+stosuje wszystkie moduły grupy i wyłącza
+identical; single-file context może
+reuse lub przeliczać inną ścieżką.
+Global diagnostics_summary zawiera
+count=30 i availability=fresh,
+lecz severity subcounts=null.
+Nie utożsamiać jednostek zliczania
+ani autorytetu różnych odpowiedzi.
+
+OUTPUT FIELD INVENTORY:
+total:int|null — wszystkie grupy w state;
+matched:int|null — grupy po filtrach;
+offset:int — żądany początek strony;
+returned:int — liczba detali w odpowiedzi;
+has_more:bool — dalsze dopasowania;
+next_offset:int|null — pozycja kontynuacji;
+severity_counts:object — critical/warning/
+info w całym matched, nie tylko stronie;
+conflicting:int|null i identical:int|null
+— podział matched;
+representation:string — efektywna,
+może różnić się od żądanej auto;
+truncated:bool — zależne od trybu;
+estimated_full_bytes:null — niewyliczane;
+context_budget_bytes:int — 15360;
+attention_required:bool — bool(matched)
+dla fresh, false dla nonfresh;
+availability:string — fresh/stale/
+deferred/unavailable;
+details:list — strona albo [];
+guidance:string — tylko nonfresh;
+diagnostics_summary:object — szeroka
+diagnostyka stanu;
+error:string i allowed:list — warianty
+walidacji, allowed tylko dla severity
+i representation.
+Generic guard może zwrócić
+confirmation_required z reason,
+estimated_output_bytes,
+warning_threshold_bytes,
+requested_count, retry i instrukcją.
+Wrapper może dodać
+diagnostics_attention_required.
+
+DETAIL FIELD INVENTORY:
+collision_type:string, artifact_type:string,
+severity:string, is_identical:bool,
+modules:list[str] — każdy detail.
+result_index:int — tryby poza summary;
+lokalny wynik po filtrach i sortowaniu.
+named/bounded dodają message:string,
+symbol_details:list z module, name,
+artifact_type, file_path i location:
+line_start, line_end, column_start,
+column_end; conflicting_code:map moduł→kod.
+indexed usuwa te ciężkie pola.
+summary nie zwraca detali.
+Brak niezależnego fields select.
+
+OUTPUT BUDGET:
+Domyślny limit 20, próg 15360 UTF-8 B.
+Filtry i sortowanie wyprzedzają page.
+Auto próbuje named, może zwrócić indexed.
+Explicit named/bounded może obciąć stronę
+poniżej limit; allow_large_output=true
+zezwala na większe bajty, nie na
+więcej niż limit detali.
+next_offset działa w detalach, lecz nie
+jest związany z rewizją.
+estimated_full_bytes pozostaje null.
+Summary nie podaje continuation.
+Min_count=0 i generic guard istnieją
+w kodzie; brak runtime witness pustego
+bounded prefiksu.
+
+RUNTIME EVIDENCE:
+25 read-only MCP calls. Rozmiary obejmują
+rzeczywistą odpowiedź z diagnostyką.
+Czasy klienta nie są profilerem.
+exp_default: 1272 B / 272 ms.
+ctx_default: 8077 B / 420 ms.
+ctx_summary: 1647 B / 420 ms.
+ctx_warning: 3349 B / 449 ms.
+ctx_critical: 1646 B / 375 ms.
+ctx_identical: 3346 B / 375 ms.
+ctx_conflicting: 3267 B / 380 ms.
+ctx_bad_severity: 1649 B / 364 ms.
+ctx_bad_kind: 1646 B / 339 ms.
+ctx_bad_combo: 1625 B / 386 ms.
+ctx_zero_limit: 1592 B / 375 ms.
+ctx_named_one: 3993 B / 422 ms.
+ctx_named_page2: 3165 B / 356 ms.
+ctx_indexed_all: 12595 B / 336 ms.
+ctx_module: 1646 B / 405 ms.
+ctx_artifact_type: 3343 B / 338 ms.
+ctx_collision_type: 3346 B / 337 ms.
+ctx_bad_rep: 1682 B / 713 ms.
+ctx_negative_offset: 1586 B / 408 ms.
+ctx_bounded: 13897 B / 452 ms.
+ctx_named_seven: 13895 B / 484 ms.
+ctx_named_seven_large: 15950 B / 397 ms.
+ctx_module_match: 2032 B / 369 ms.
+ctx_offset_past: 1649 B / 759 ms.
+missing_repo: 1451 B / 148 ms.
+DIRECT_EVIDENCE — projekcje wybranych pól istniejących odpowiedzi MCP-27-D1 (nie pełny raw output):
+
+default auto; repo_path=C:\Temp\Contextor_Repo:
+{
+  "total": 30,
+  "matched": 30,
+  "returned": 20,
+  "representation": "indexed",
+  "has_more": true,
+  "next_offset": 20,
+  "availability": "fresh"
+}
+
+indexed: dwa rekordy z tymi samymi modułami i klasyfikacją; nazwy pochodzą z istniejącej odpowiedzi named:
+{
+  "indexed_details": [
+    {
+      "collision_type": "IDENTICAL_DEFINITION_DUPLICATE",
+      "artifact_type": "variable",
+      "severity": "warning",
+      "is_identical": true,
+      "modules": [
+        "tests.test_p1d3_d2b2_type_only",
+        "tests.test_p1d3_package_cycle_integration"
+      ],
+      "result_index": 3
+    },
+    {
+      "collision_type": "IDENTICAL_DEFINITION_DUPLICATE",
+      "artifact_type": "variable",
+      "severity": "warning",
+      "is_identical": true,
+      "modules": [
+        "tests.test_p1d3_d2b2_type_only",
+        "tests.test_p1d3_package_cycle_integration"
+      ],
+      "result_index": 4
+    }
+  ],
+  "named_symbol_names": [
+    "D2B4_INDEXED_LAUNCHER",
+    "D2B5_EXCLUDED_CHILD"
+  ]
+}
+
+named: fixture security; wybrany kompletny detail:
+{
+  "collision_type": "IDENTICAL_DEFINITION_DUPLICATE",
+  "artifact_type": "function",
+  "severity": "warning",
+  "is_identical": true,
+  "modules": [
+    "tests.test_registry_admission_directory",
+    "tests.test_windows_private_directory_owner_policy",
+    "tests.test_windows_private_directory_validation"
+  ],
+  "result_index": 0,
+  "message": "Identical public definition function 'security' across modules: tests.test_registry_admission_directory, tests.test_windows_private_directory_owner_policy, tests.test_windows_private_directory_validation",
+  "symbol_details": [
+    {
+      "module": "tests.test_registry_admission_directory",
+      "name": "security",
+      "artifact_type": "function",
+      "file_path": "C:\\Temp\\Contextor_Repo\\tests\\test_registry_admission_directory.py",
+      "location": {
+        "line_start": 17,
+        "line_end": 18,
+        "column_start": 0,
+        "column_end": 47
+      }
+    },
+    {
+      "module": "tests.test_windows_private_directory_owner_policy",
+      "name": "security",
+      "artifact_type": "function",
+      "file_path": "C:\\Temp\\Contextor_Repo\\tests\\test_windows_private_directory_owner_policy.py",
+      "location": {
+        "line_start": 15,
+        "line_end": 16,
+        "column_start": 0,
+        "column_end": 47
+      }
+    },
+    {
+      "module": "tests.test_windows_private_directory_validation",
+      "name": "security",
+      "artifact_type": "function",
+      "file_path": "C:\\Temp\\Contextor_Repo\\tests\\test_windows_private_directory_validation.py",
+      "location": {
+        "line_start": 15,
+        "line_end": 16,
+        "column_start": 0,
+        "column_end": 47
+      }
+    }
+  ],
+  "conflicting_code": {
+    "tests.test_registry_admission_directory": "@pytest.fixture\ndef security():\n    return pytest.importorskip('win32security')",
+    "tests.test_windows_private_directory_owner_policy": "@pytest.fixture\ndef security():\n    return pytest.importorskip('win32security')",
+    "tests.test_windows_private_directory_validation": "@pytest.fixture\ndef security():\n    return pytest.importorskip('win32security')"
+  }
+}
+
+fresh zero; repo_path=C:\Temp\MCP16_D2_20261209_01:
+{
+  "total": 0,
+  "matched": 0,
+  "returned": 0,
+  "availability": "fresh",
+  "syntax_errors": {
+    "count": 1,
+    "availability": "fresh"
+  }
+}
+
+unavailable; repo_path=C:\Temp\MCP24_NONEXISTENT:
+{
+  "total": null,
+  "matched": null,
+  "returned": 0,
+  "severity_counts": {
+    "critical": null,
+    "warning": null,
+    "info": null
+  },
+  "conflicting": null,
+  "identical": null,
+  "availability": "unavailable",
+  "guidance": "Collision diagnostics are not fresh; rerun analyze_project and retry."
+}
+
+nieprawidłowy collision_type="bad"; świeży pusty filtr:
+{
+  "total": 30,
+  "matched": 0,
+  "returned": 0,
+  "availability": "fresh",
+  "details": []
+}
+
+summary:
+{
+  "matched": 30,
+  "returned": 0,
+  "representation": "summary",
+  "truncated": true,
+  "has_more": false,
+  "next_offset": null
+}
+
+named, limit=7, allow_large_output=false:
+{
+  "matched": 30,
+  "returned": 6,
+  "representation": "named",
+  "has_more": true,
+  "next_offset": 6,
+  "truncated": true
+}
+
+named, limit=7, allow_large_output=true:
+{
+  "matched": 30,
+  "returned": 7,
+  "representation": "named",
+  "has_more": true,
+  "next_offset": 7,
+  "truncated": true
+}
+
+
+VALUABLE CURRENT BEHAVIOR:
+Kanoniczne przygotowane fakty i aktualizacja
+inkrementalna; fail-closed resync_required;
+null count przy nonfresh; filtry;
+limit=null; offset/next_offset
+dla trybów szczegółowych.
+
+AUDITOR DECISION:
+Zachować analizę powtarzających się nazw
+jako wartościową wiedzę strukturalną.
+W syntezie MCP-01–29 rozdzielić:
+(1) powtarzające się nazwy deklaracji,
+(2) kandydatów duplikacji implementacji,
+(3) rzeczywiste/potencjalne konflikty
+wiązań. Nie utożsamiać tych pojęć.
+Nie budować osobnego resolvera symboli
+w walidatorze kolizji.
+Decyzje o wyjątkach nazw i użyciu
+modelu semantycznego odroczyć.
+Nie wszystkie ograniczenia detektora
+są potwierdzonymi defektami produkcyjnymi.
+
+UNKNOWN:
+Brak runtime stale/deferred/resync witness,
+mutacji symbolu, porównania identyczności
+rekordów report/MCP w tej samej rewizji,
+oraz przypadku critical ukrytego przez
+sort/limit. Brak profiler benchmarku.
+Nie uruchamiano testów ani profilera.
+
+=== END MCP-27 ===
+
+=== MCP-28 — contextor_fact_lineage ===
+
+EVIDENCE CLASSES:
+DIRECT_EVIDENCE = istniejąca odpowiedź MCP lub źródło; CODE_PATH_PROVED = przepływ implementacji; CONTRACT_PROVED = publiczny kontrakt i testy; INFERENCE = niezaobserwowany skutek wywiedziony z kodu; UNKNOWN = brak rozstrzygnięcia. Ustalenia poniżej odnoszą się do MCP-28-D1. Nie wykonano ponownego discovery.
+
+28.01 REVIEW — Nazwy contextor_fact_lineage i get_symbol_lineage sugerują podobną funkcjonalność, lecz ich kontrakty są semantycznie odmienne. CODE_PATH_PROVED.
+28.02 REVIEW — Fact lineage opisuje cykl życia rodziny faktów, nie pochodzenie konkretnej instancji faktu. CODE_PATH_PROVED.
+28.03 REVIEW — Graf jest deklaratywną mapą implementacji Contextora, nie rzeczywistym trace wykonania analizy. CODE_PATH_PROVED.
+28.04 REPLACE — Hardkodowane _FAMILIES i _SPECS nie odkrywają dynamicznie producentów, transformacji i projekcji. Rozbieżność po refaktoryzacji jest INFERENCE, nie zaobserwowany defekt.
+28.05 REVIEW — Obsługiwane są tylko artifact_consumption, syntax_diagnostics i symbol_calls. CONTRACT_PROVED.
+28.06 REVIEW — Brak ogólnego adresowania dowolnej rodziny lub instancji. Collisions, cycles, lineage query index i report provenance nie są obsługiwane. CODE_PATH_PROVED.
+28.07 FIX — confidence=confirmed oznacza deklarowany kontrakt, nie dowód powstania konkretnego faktu. CODE_PATH_PROVED.
+28.08 REVIEW — Brak pierwotnego AST/source span konkretnej instancji faktu. CODE_PATH_PROVED.
+28.09 REVIEW — Brak pełnego łańcucha dowodowego od instancji faktów źródłowych do konkretnego faktu pochodnego. CODE_PATH_PROVED.
+28.10 REVIEW — Brak historii zmian faktu, receipt konkretnego joba i jawnych założeń analitycznych. CODE_PATH_PROVED.
+28.11 FIX — _add_edge deduplikuje po (source,target,type), zachowując pierwszy evidence. Możliwa utrata alternatywnego dowodu: CODE_PATH_PROVED; runtime witness utraty: UNKNOWN.
+28.12 REVIEW — Traversal upstream/downstream/both dotyczy grafu deklaratywnego, nie historii wykonania ani value flow. CODE_PATH_PROVED.
+28.13 KEEP — Wartościowa mapa producent → canonical state → store → public projection. Zachować potrzebną funkcjonalność przy usunięciu endpointu.
+28.14 KEEP — Jawne unresolved i family coverage. Zachować rozróżnienie brakującego dowodu od niedostępnej wiedzy.
+28.15 REVIEW — Bez naturalnego adresu pojedynczego symbolu są: syntax_diagnostics_by_path, zależności consumer/artifact/module, occurrence-level symbol_calls, family/state/store/tool oraz coverage i luki materializacji. CODE_PATH_PROVED.
+28.16 REVIEW — Obecny get_symbol_lineage nie zastępuje funkcjonalnie contextor_fact_lineage. CONTRACT_PROVED.
+28.17 KEEP — Unikalne w symbol lineage: source spans, occurrences, local IDs, endpoints, interface, connections i statyczny value/data flow. DIRECT_EVIDENCE.
+28.18 REVIEW — Wspólny producent lub artifact ID nie stanowi dowodu semantycznej równoważności odpowiedzi. DIRECT_EVIDENCE/CODE_PATH_PROVED.
+28.19 REVIEW — Fact lineage wymaga znajomości wewnętrznych nazw rodzin; brak ich discovery wewnątrz narzędzia. CONTRACT_PROVED.
+28.20 REVIEW — Brak adresowania przez ID, symbol, module, path lub source location; brak fuzzy matching i disambiguation. Oceniać względem rzeczywistego przedmiotu zapytania. CONTRACT_PROVED.
+28.21 UNIFY — Fact lineage i symbol lineage osobno rozwiązują tożsamość. Uwzględnić MCP-25/26 i autorytet rejestru.
+28.22 KEEP — Snapshot fallback pozwala odczytać graf bez aktywnego LIVE; obecny get_symbol_lineage wymaga LIVE. DIRECT_EVIDENCE/CODE_PATH_PROVED.
+28.23 FIX — Registry może mieć inny autorytet niż canonical state; brak dowodu wspólnej generacji rejestru i modelu przy dołączaniu artifact ID. CODE_PATH_PROVED.
+28.24 FIX — Fallback registry do pustych map zaciera różnicę między brakiem ID i niedostępną lub uszkodzoną wiedzą. CODE_PATH_PROVED.
+28.25 REVIEW — status=ok może współistnieć z unresolved identity; dostępność grafu nie oznacza kompletności materializacji. DIRECT_EVIDENCE.
+28.26 REVIEW — unavailable może zawierać statyczne nodes i edges; odróżniać wiedzę deklaratywną od potwierdzonego stanu modelu. DIRECT_EVIDENCE.
+28.27 FIX — Edge evidence nie jest związane z source hash, job receipt ani rewizją powstania konkretnego dowodu. CODE_PATH_PROVED.
+28.28 REVIEW — canonical_state=fresh wraz z workspace_sync=unverified nie dowodzi aktualności workspace. DIRECT_EVIDENCE.
+28.29 REFINE — Coverage jest różne: artifact exact coverage, syntax dict gate, symbol_calls scan modułów. Zachować kontrakt każdej rodziny. CODE_PATH_PROVED.
+28.30 REFINE — owner, entry_points i public_projections powtarzają informacje z nodes/edges. CODE_PATH_PROVED.
+28.31 REFINE — data_source i provenance częściowo się powtarzają; nie usuwać informacji o autorytecie. CODE_PATH_PROVED.
+28.32 KEEP — IDs nodes/edges, kind/type, unresolved i freshness są konieczne do interpretacji grafu. CODE_PATH_PROVED.
+28.33 REFINE — Brak niezależnej projekcji pól i konfiguracji outputu. CONTRACT_PROVED.
+28.34 REVIEW — Depth ma domyślne 3 i zakres 1–4. Limit traversal jest odrębny od budżetu transmisji; nie zakładać potrzeby nieograniczonej głębokości. CONTRACT_PROVED.
+28.35 FIX — Brak jawnego oznaczenia odcięcia przez depth; podgraf nie dowodzi pełnego lineage. CODE_PATH_PROVED.
+28.36 FIX — Publiczne API nie obsługuje allow_large_output, choć guard podaje retry z tym parametrem. DIRECT_EVIDENCE/CONTRACT_PROVED.
+28.37 FIX — Guard zastępuje cały graf przez confirmation_required; istniejąca kontynuacja nie odzyskuje bezstratnie całości. DIRECT_EVIDENCE/CODE_PATH_PROVED.
+28.38 FIX — Brak paginacji, cursora i revision-pinned continuation. CONTRACT_PROVED.
+28.39 FIX — Mniejsze depth/direction nie dzielą bezstratnie pełnego grafu. CODE_PATH_PROVED.
+28.40 REFINE — Powtórzone jednostki estimated_output_bytes/KiB oraz warning_threshold_bytes/KiB; uwzględnić wspólny kontrakt formatowania. DIRECT_EVIDENCE.
+28.41 REFINE — Global diagnostics_summary i diagnostics_attention_required obciążają również błędy walidacji; nie są dowodem pochodzenia faktu. DIRECT_EVIDENCE.
+28.42 REFINE — Brak domyślnego OFF opcjonalnej diagnostyki globalnej; zachować niezbędny family gate, coverage i autorytet modelu. CODE_PATH_PROVED.
+28.43 REVIEW — Wrapper może powiększyć wynik po output guard; uwzględnić we wspólnym budżecie. CODE_PATH_PROVED.
+28.44 REFINE — Pełny graf _SPECS powstaje przed ograniczeniem direction/depth. CODE_PATH_PROVED.
+28.45 REFINE — Registry acquisition dotyczy wszystkich rodzin, choć nie każdy node potrzebuje artifact ID. CODE_PATH_PROVED.
+28.46 REFINE — Coverage symbol_calls skanuje wszystkie moduły; koszt zależy od projektu. CODE_PATH_PROVED.
+28.47 REFINE — Traversal wielokrotnie skanuje edges dla kolejnych głębokości. CODE_PATH_PROVED.
+28.48 REFINE — Przed guard zachodzi pełna materializacja, sortowanie i serializacja grafu. CODE_PATH_PROVED.
+28.49 REVIEW — Mniejszy output nie przyniósł proporcjonalnego spadku czasu klienta; brak pomiaru faz i przypisania przyczyny. DIRECT_EVIDENCE/UNKNOWN.
+28.50 EXTEND — Brak atomowego profilowania input validation, repo resolution, engine acquisition/hydration, freshness evaluation, family gate, coverage per family, registry acquisition, identity resolution, graph construction, node/edge deduplication, traversal, unresolved materialization, sorting, projection, serialization, UTF-8 sizing, output guard, wrapper diagnostics i transport. Uwzględnić inclusive/exclusive timing, wspólne helpery i narzut profilera. Pomiary producentów FULL/incremental nie profilują konsumenta MCP. Po usunięciu endpointu zakresy przypisać do zachowanych mechanizmów. CODE_PATH_PROVED.
+28.51 REVIEW — Publiczne zależności: contextor/mcp_server.py, contextor/mcp/docs/contextor_fact_lineage.json, indeks docs, config_jsons/config.toml, tests/mcp/tools/test_contextor_fact_lineage.py i tests/test_mcp_split_s2[a-e].py. Nie znaleziono bezpośredniego produkcyjnego consumer CLI/Desktop/GUI ani innego MCP tool; zewnętrzni konsumenci UNKNOWN. CODE_PATH_PROVED.
+28.52 REMOVE — Kandydat do usunięcia samodzielnego publicznego endpointu po zachowaniu potrzebnej wiedzy, wartościowych mechanizmów, zależności publicznych i diagnostyki oraz ustaleniu docelowego kontraktu. Nie usuwać producentów ani kanonicznych modeli wraz z endpointem.
+
+INPUT CONTRACT INVENTORY:
+contextor_fact_lineage(repo_path: str, family: str, direction: str="both", depth: int=3). family: artifact_consumption|syntax_diagnostics|symbol_calls; direction: upstream|downstream|both; depth: 1–4, bool odrzucony. Kombinacje dopuszczalne. invalid_family/invalid_direction zwracają allowed; invalid_depth zwraca minimum, maximum, depth. Nie ma target fact/ID/symbol/path/location, fuzzy ani ambiguity status. Niekompletny model może zwrócić częściowy graf i unresolved.
+
+FAMILY AND HELPER INVENTORY:
+artifact_consumption: build_canonical_artifact_consumption z indeksu; incremental _rebuild_consumer_slice/_apply_delta_and_commit; RepositoryAnalysisState.artifact_consumption; consumer/module/artifact; get_artifact_blast_radius i get_module_blast_radius; exact coverage.
+syntax_diagnostics: build_syntax_diagnostics_from_index z parsera/indeksu; incremental _commit_syntax_candidate; syntax_diagnostics_by_path; get_file_edit_context; fresh state + dict gate.
+symbol_calls: extract_module_usage_facts z AST/usage, FULL baseline reuse, incremental preparation/commit i ensure_module_usages backfill; module_usages[*].symbol_calls; get_symbol_call_context; coverage skanuje moduły i flags/ref evidence.
+_FAMILIES/_SPECS/_build_contract budują statyczny graf; _add_node/_add_edge deduplikują; _reachable wybiera kierunek/głębokość; _read_registry_maps pobiera LIVE albo persistent maps i może zwrócić puste substytuty; _coverage/_family_gate sprawdzają dostępność; build_state_freshness/get_or_init_engine dostarczają wspólny stan; _serialize/guard_large_output materializują i ograniczają output; wrapper dodaje diagnostics_summary. Żaden helper nie rozwiązuje konkretnej instancji faktu ani jej AST span.
+
+NODE/EDGE AND OUTPUT FIELD INVENTORY:
+Węzły: family, symbol producenta/transformatora/materializatora, canonical state, live snapshot/store i public tool; możliwe qualified_name i active artifact ID. Edges: READS, PRODUCES, TRANSFORMS, MATERIALIZES, UPDATES, PERSISTS, HYDRATES, PROJECTS, EXPOSES; source,target,type,confidence,evidence. Nie interpretować evidence jako receipt konkretnego faktu.
+Output główny: status (ok/partial/stale/unavailable), family, owner, entry_points, nodes, edges, public_projections, unresolved (from,to,expected_edge,status,reason,kind oraz warunkowe qualified_name/family_state), freshness (canonical_state,workspace_sync,canonical_revision,provenance,families,advisory_warning,resync_required oraz warunkowe freshness_evaluation), data_source. Walidacja: status invalid_family/invalid_direction, allowed; invalid_depth, minimum, maximum, depth. Guard: status confirmation_required, reason, requested_count, estimated_output_bytes/KiB, warning_threshold_bytes/KiB, retry, retry_instruction. Wrapper: diagnostics_summary, diagnostics_attention_required. Empty/unavailable mogą nadal zawierać statyczne nodes/edges. Nodes i edges powtarzają IDs; owner/entry/projections ułatwiają szybki odczyt, lecz są redundantne.
+
+FUNCTIONALITY COMPARISON MATRIX:
+FUNCTIONALITY | FACT_LINEAGE_SUPPORT | SYMBOL_LINEAGE_SUPPORT | SHARED_PRODUCER | SHARED_HELPER | SEMANTIC_EQUIVALENCE | INFORMATION_LOSS | EVIDENCE | LIMITATIONS
+Adres producenta | qualified name/opcjonalny ID | exact active ID lub module::symbol | registry ID | brak wspólnego resolvera endpointów | częściowa tożsamość nazwy/ID | symbol nie wskazuje rodziny/state/tool | A3175/1 w obu odpowiedziach, DIRECT_EVIDENCE | fakt graph nie wymaga LIVE.
+Artifact consumption | FULL/incremental→state→projection | value flow producenta | build_canonical_artifact_consumption | brak | różne projekcje producenta | znika owner/store/public tool | CODE_PATH_PROVED | brak instancji faktu.
+Syntax diagnostics | FULL/incremental→by_path→tool | value flow funkcji ekstrakcji | build_syntax_diagnostics_from_index | brak | częściowe | znika mapa per-path | CODE_PATH_PROVED | plik nie jest symbolem.
+Symbol calls | extraction/backfill/commit/state/tool | lineage jednego symbolu | extract_module_usage_facts pośrednio | brak | odmienne znaczenie calls | znika rodzinna materializacja | CODE_PATH_PROVED | brak identyczności per-occurrence.
+Source spans/endpoints | brak | interface/connections/occurrences/local IDs | model źródła | brak | unikalne dla symbolu | nie zastępować przez graph family | DIRECT_EVIDENCE | brak per-fact proof.
+Freshness | LIVE/cache/snapshot family gate | verified LIVE lineage | canonical model | częściowo freshness | różne gwarancje | utrata snapshot fallback | DIRECT_EVIDENCE | workspace_sync unverified.
+Graf lifecycle | typed edges/direction/depth | brak analogicznego grafu | częściowo | brak | różne | utrata etapów stanu i projekcji | CODE_PATH_PROVED | deklaratywne, nie trace.
+Diagnostyka luk | unresolved/coverage | scope i metadata | brak | brak | różne | utrata luk rodziny | DIRECT_EVIDENCE | status ok może mieć unresolved.
+
+AUTHORITY, BUDGET, COST, PROFILER, AGENT:
+Model może pochodzić z LIVE/cache/snapshot; registry ID z LIVE lub persistent maps. Revision stanu nie atestuje generacji rejestru ani source hash edge evidence. resync_required i stale gate są istotne; workspace_sync=unverified pozostawia workspace freshness niepotwierdzoną. Trzy rodziny, depth 1–4, guard 15360 B; brak allow_large_output w sygnaturze, cursor/pagination i revision-pinned continuation. Graf budowany przed slicing, coverage calls skanuje moduły, traversal skanuje edges per hop, sort/serialization poprzedzają guard. Diagnostyka globalna jest odrębna od family gate i może zwiększać odpowiedź po guard. Nie ma atomowego profilera faz konsumenta MCP; czasy klienta nie są profilerem. Agent wybiera fact graph dla cyklu życia rodziny i symbol lineage dla source-level value flow; sam graph nie stanowi dowodu źródłowego konkretnej instancji. Zachować tę różnicę.
+
+RUNTIME MEASUREMENTS — dokładne argumenty, UTF-8 B, client ms; DIRECT_EVIDENCE:
+artifact_default: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="artifact_consumption") 12276 B / 789 ms.
+syntax_default: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="syntax_diagnostics") 10081 B / 631 ms.
+calls_default: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="symbol_calls") 15353 B / 681 ms.
+artifact_up1: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="artifact_consumption",direction="upstream",depth=1) 4080 B / 706 ms.
+syntax_down4: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="syntax_diagnostics",direction="downstream",depth=4) 6848 B / 650 ms.
+calls_down4: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="symbol_calls",direction="downstream",depth=4) 8609 B / 614 ms.
+unknown_family: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="collisions") 1701 B / 760 ms.
+bad_direction: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="artifact_consumption",direction="sideways") 1677 B / 1123 ms.
+bad_depth: contextor_fact_lineage(repo_path="C:\Temp\Contextor_Repo",family="artifact_consumption",depth=0) 1627 B / 595 ms.
+exp_syntax: contextor_fact_lineage(repo_path="C:\Temp\MCP16_D2_20261209_01",family="syntax_diagnostics") 11743 B / 675 ms.
+exp_calls: contextor_fact_lineage(repo_path="C:\Temp\MCP16_D2_20261209_01",family="symbol_calls") 1348 B / 485 ms.
+missing_repo: contextor_fact_lineage(repo_path="C:\Temp\MCP24_NONEXISTENT",family="artifact_consumption") 5871 B / 130 ms.
+symbol_artifact_producer: get_symbol_lineage(repo_path="C:\Temp\Contextor_Repo",symbol="contextor.core.analysis.state_manager::build_canonical_artifact_consumption",mode="auto",representation="auto") 2066 B / 4510 ms.
+symbol_syntax_producer: get_symbol_lineage(repo_path="C:\Temp\Contextor_Repo",symbol="contextor.core.analysis.state_manager::build_syntax_diagnostics_from_index",mode="preview",representation="auto") 1947 B / 3751 ms.
+symbol_artifact_fetch: get_symbol_lineage(repo_path="C:\Temp\Contextor_Repo",symbol="contextor.core.analysis.state_manager::build_canonical_artifact_consumption",mode="fetch",sections=["interface","connections"],representation="named") 6439 B / 4733 ms.
+exp_calls_up1: contextor_fact_lineage(repo_path="C:\Temp\MCP16_D2_20261209_01",family="symbol_calls",direction="upstream",depth=1) 5308 B / 402 ms.
+exp_artifact_up1: contextor_fact_lineage(repo_path="C:\Temp\MCP16_D2_20261209_01",family="artifact_consumption",direction="upstream",depth=1) 3953 B / 427 ms.
+symbol_exp: get_symbol_lineage(repo_path="C:\Temp\MCP16_D2_20261209_01",symbol="pkg.core::answer",mode="preview") 64 B / 4106 ms.
+
+DIRECT_EVIDENCE — projekcje wybranych kompletnych pól; NIE pełny raw output. nodes_count/edges_count/unresolved_count poniżej są wyliczone z oryginalnych tablic, nie stanowią pól MCP:
+artifact_default: {status:"ok",family:"artifact_consumption",owner:["state:RepositoryAnalysisState.artifact_consumption"],entry_points:["family:artifact_consumption"],public_projections:["tool:get_artifact_blast_radius","tool:get_module_blast_radius"],nodes_count:14,edges_count:15,unresolved:[],freshness:{canonical_state:"fresh",workspace_sync:"unverified",canonical_revision:2,provenance:"live",resync_required:false},data_source:"live_canonical_state"}.
+syntax_default: {status:"ok",family:"syntax_diagnostics",nodes_count:11,edges_count:12,unresolved:[],freshness:{canonical_revision:2,provenance:"live",workspace_sync:"unverified"}}.
+calls_default: {status:"ok",family:"symbol_calls",nodes_count:18,edges_count:20,unresolved:[],freshness:{canonical_revision:2,provenance:"live",workspace_sync:"unverified"}}.
+symbol_artifact_producer: {status:"resolved",mode:"preview",target:{artifact_id:"A3175/1",qualified_name:"contextor.core.analysis.state_manager::build_canonical_artifact_consumption"},state_freshness:{canonical_revision:2,provenance:"live",workspace_sync:"unverified"}}. Fetch interface/connections zawierało return slot, incoming RETURNS i outgoing CALL_RESULT oraz lokalizacje w state_manager.py, materialization.py, facade.py; family graph tych spans nie zawiera.
+exp_syntax: {status:"ok",family:"syntax_diagnostics",nodes_count:11,edges_count:12,unresolved_count:4,unresolved_kinds:["identity_resolution"],freshness:{canonical_revision:3,provenance:"snapshot",workspace_sync:"unverified"}}.
+symbol_exp: {status:"error",error:"canonical_live_unavailable"}.
+missing_repo: {status:"unavailable",family:"artifact_consumption",nodes_count:5,edges_count:3,unresolved_count:4,freshness:{canonical_state:"unavailable",canonical_revision:null,provenance:"unknown",workspace_sync:"unverified"}}.
+exp_calls: {status:"confirmation_required",reason:"The lineage projection exceeds the recommended context size.",requested_count:20,estimated_output_bytes:17780,warning_threshold_bytes:15360,retry:{allow_large_output:true},retry_instruction:"Reduce depth/direction or use the same bounded lineage request after the state is narrowed."}.
+exp_calls_up1: {status:"ok",unresolved_count:1,unresolved_kinds:["identity_resolution"],coverage:"3/3",response_bytes:5308}.
+unknown_family: {status:"invalid_family",family:"collisions",allowed:["artifact_consumption","syntax_diagnostics","symbol_calls"]}.
+bad_direction: {status:"invalid_direction",allowed:["upstream","downstream","both"]}.
+bad_depth: {status:"invalid_depth",minimum:1,maximum:4,depth:0}.
+
+AUDITOR DECISION:
+Kierunek: usunąć contextor_fact_lineage jako samodzielny publiczny endpoint po zapewnieniu potrzebnej funkcjonalności zastępczej. Nie przenosić mechanicznie _SPECS do get_symbol_lineage. Preferować uniwersalny mechanizm pochodzenia wiedzy oparty na istniejącym modelu analitycznym, nie ręcznie utrzymywaną mapę wybranych rodzin. Rozdzielić lineage konkretnego symbolu, pochodzenie instancji faktu, pochodzenie rodziny, architekturę producentów/projekcji, historię wykonania oraz autorytet/freshness. Nie przesądzać sygnatury, liczby narzędzi ani implementacji. Decyzja architektoniczna w syntezie MCP-01–29.
+
+UNKNOWN:
+Zewnętrzni konsumenci, zgodność historycznych ID ze zmienionym źródłem, koszt faz bez profilera, pełny source proof każdej instancji oraz przyszły kontrakt identity/continuation MCP-25/26.
+
+=== END MCP-28 ===
+
+=== MCP-29 — contextor_profile_analysis ===
+
+EVIDENCE: MCP-29-D1. DIRECT_EVIDENCE = odpowiedź MCP lub dokładny tekst źródła/testu; CODE_PATH_PROVED = sprawdzony przepływ kodu; CONTRACT_PROVED = udokumentowany i testowany kontrakt; INFERENCE = niezaobserwowany skutek wywiedziony z kodu; UNKNOWN = brak rozstrzygnięcia. Trzy atomic probes są dostępną infrastrukturą diagnostyczną, nie pokryciem pomiarowym MCP-01–28.
+
+29.01 FIX — Domyślne mode=full uruchamia FULL i może opublikować nowy stan kanoniczny; nie jest pasywnym odczytem. CODE_PATH_PROVED.
+29.02 EXTEND — Brak trybu odczytu istniejącego profilu bez nowego pomiaru. CONTRACT_PROVED.
+29.03 REVIEW — Brak trwałego wyboru profilu po sesji, jobie lub analizie. CONTRACT_PROVED.
+29.04 REFINE — Błędy mają różne reprezentacje: invalid_profile_request, prose missing-root, worker/MCP error text. CODE_PATH_PROVED.
+29.05 KEEP — Catalog zwraca scopes, presets i safety bez workera i repo read. DIRECT_EVIDENCE/CODE_PATH_PROVED.
+29.06 KEEP — Walidacja przed workerem; fuzzy suggestions nie dokonują niejawnego wyboru. CODE_PATH_PROVED.
+29.07 REVIEW — Legacy FULL i atomic probe są odrębnymi mechanizmami i kontraktami pomiaru. CODE_PATH_PROVED.
+29.08 EXTEND — Istnieją tylko trzy atomic scopes: reports.summary, live.ping, snapshot.metadata. DIRECT_EVIDENCE.
+29.09 EXTEND — Brak dedykowanego atomowego profilowania MCP-01–28. CODE_PATH_PROVED.
+29.10 REVIEW — Generic runtime_trace MCP CALL_* nie jest publicznym atomowym profilem konkretnego tool. CODE_PATH_PROVED.
+29.11 UNIFY — Rozróżniać producenta wiedzy, acquisition, consumer MCP, wrapper, output, IPC i transport.
+29.12 KEEP — Atomic mierzy wewnętrznie perf_counter_ns z precyzją ns; prezentacja nie powinna obniżać precyzji pomiaru. CODE_PATH_PROVED.
+29.13 REVIEW — Atomic wall obejmuje run_scope, lecz wyklucza worker startup, validation, aggregation, serialization, wrapper i transport. CODE_PATH_PROVED.
+29.14 EXTEND — Brak odrębnych CPU, self/exclusive, wait, I/O i lock timings; nie każdy profil wymaga każdej wielkości. CODE_PATH_PROVED.
+29.15 REVIEW — Selected presets kontrolują rekordy timing, a nie wykonywane kroki scope. CODE_PATH_PROVED.
+29.16 KEEP — Warmup wykonuje operację i nie wchodzi do statystyk właściwych próbek. CODE_PATH_PROVED.
+29.17 REVIEW — Warmup może zmienić cache; brak potwierdzonej klasyfikacji cold/warm. CODE_PATH_PROVED/UNKNOWN.
+29.18 REVIEW — Stats obejmują udane iteracje; udane spany nieudanej operacji widać jedynie w spans view. CODE_PATH_PROVED.
+29.19 REVIEW — p95 nearest rank dopiero przy count>=5, najwyżej 10 próbek; ograniczona wartość statystyczna dla benchmarków. CODE_PATH_PROVED.
+29.20 REVIEW — Reentry tego samego preset może podnieść count ponad liczbę udanych iteracji; count liczy pomiary. CODE_PATH_PROVED.
+29.21 EXTEND — Atomic output nie ma parent/child ID, start timestamp ani korelacji spanów, więc nie odtwarza pełnej hierarchii/krytycznej ścieżki. CODE_PATH_PROVED.
+29.22 REVIEW — Lease/body/total, stage/component i lineage materialization nakładają się; nie sumować ich jako rozłącznych. CODE_PATH_PROVED.
+29.23 KEEP — Worker aggregate timings są jawnie aggregate_file_task_not_critical_path; zachować różnicę od ścieżki krytycznej. CODE_PATH_PROVED.
+29.24 FIX — max(0,body-stage_sum) i coverage_pct<=100 mogą maskować overlap; odróżniać poprawne nakładanie od niespójnego modelu. CODE_PATH_PROVED.
+29.25 REVIEW — Suma share_of_analysis_pct może przekroczyć 100 przy overlap; samo to nie dowodzi błędu. CODE_PATH_PROVED.
+29.26 REVIEW — reason_codes i dominant_component są heurystyczną atrybucją, nie dowodem przyczyny. CODE_PATH_PROVED.
+29.27 KEEP — Missing/duplicate required FULL events powodują incomplete. CODE_PATH_PROVED.
+29.28 EXTEND — Brak ogólnej jawnej hierarchii i inclusive/exclusive timing. CODE_PATH_PROVED.
+29.29 REVIEW — AtomicRecorder nie synchronizuje ogólnie wątków/tasków; obecne sekwencyjne scopes nie certyfikują przyszłych współbieżnych. CODE_PATH_PROVED.
+29.30 REVIEW — ContextVar i operation_id nie korelują automatycznie wszystkich wątków i procesów. CODE_PATH_PROVED.
+29.31 EXTEND — Brak pełnego połączenia timing worker/backend/client/transport jednego requestu. CODE_PATH_PROVED.
+29.32 REVIEW — Trace append może dodawać lock/I/O do analizy; rzeczywisty narzut UNKNOWN.
+29.33 KEEP — Izolowane workery i termination/cleanup przy anulowaniu. CODE_PATH_PROVED.
+29.34 REVIEW — Termination/crash może pozostawić niedokończony zakres bez rekordu; BaseException/awaria procesu nie musi dać failed sample. CODE_PATH_PROVED.
+29.35 EXTEND — Brak pełnej tożsamości: repo ID, trwały profile/session ID, job, revision/state ID, code/profiler version, config, process/backend instance, cache state i parametry badanego tool. CODE_PATH_PROVED.
+29.36 REVIEW — Legacy operation_id to lokalny pid/licznik, nie trwała globalna tożsamość. CODE_PATH_PROVED.
+29.37 REVIEW — Brak trwałego katalogu profili; atomic records giną po workerze, runtime trace nie jest utrwalonym profilem. CODE_PATH_PROVED.
+29.38 FIX — reports.summary czyta historyczny raport po basename repo, z ryzykiem kolizji i bez obecnego canonical binding. CODE_PATH_PROVED.
+29.39 REVIEW — observed_revisions_equal w live.ping nie gwarantuje stabilności przez cały przedział. CODE_PATH_PROVED.
+29.40 REVIEW — Podwójny odczyt metadanych snapshot nie blokuje generacji i nie mierzy hydration. CODE_PATH_PROVED.
+29.41 EXTEND — Obecny kontrakt nie wystarcza do reprodukowalnych benchmarków między repo i uruchomieniami. INFERENCE z braków identity.
+29.42 REPLACE — _SCOPES, preset names, registration, docs i tests wymagają ręcznej synchronizacji; rozróżnić jawną deklarację od redundancji wiedzy. CODE_PATH_PROVED.
+29.43 REPLACE — Ręczna synchronizacja FULL_ANALYSIS_STAGES, _REQUIRED_SINGLE_EVENTS, _REQUIRED_STAGE_COMPONENTS, _COMPONENT_REASON_CODES i emitters. CODE_PATH_PROVED.
+29.44 KEEP — Istniejące profiling/atomic.py, registry.py, runner.py oraz scopes/reports.py, live_ipc.py, snapshot_metadata.py są modularną podstawą; nie przesądzać nowej struktury. CODE_PATH_PROVED.
+29.45 REVIEW — Techniczne limity: MAX_RECORDS=30, samples=1–10, warmup=0–3, p95 count>=5, worker wait=2s, stderr tail=4000 znaków, output=15360 B. Nie usuwać automatycznie zabezpieczeń. CODE_PATH_PROVED.
+29.46 REVIEW — MAX_RECORDS może rzucić wyjątek wewnątrz span; finally może dopisać failed record. CODE_PATH_PROVED.
+29.47 REFINE — Top-five bottlenecks jest sztywny, lecz stage_breakdown nadal ma wszystkie 11 etapów. CODE_PATH_PROVED.
+29.48 REFINE — Brak niezależnej projekcji pól, scopes i kolejności outputu. CONTRACT_PROVED.
+29.49 REFINE — Timing powtarza się w measurement, stage_breakdown, stage_attribution i bottlenecks. CODE_PATH_PROVED.
+29.50 UNIFY — Legacy zaokrągla do 3 miejsc, atomic prezentuje float bez zaokrąglania; kontrakt 2 miejsc rozważać tylko w prezentacji, bez obniżenia precyzji wewnętrznej. CODE_PATH_PROVED.
+29.51 REFINE — Redundantne metadane i pozytywne potwierdzenia; zachować pola konieczne dla wiarygodności i semantyki. CODE_PATH_PROVED.
+29.52 FIX — Atomic guard zastępuje wynik przez confirmation_required; brak paginacji i odczytu pominiętego profilu bez nowego pomiaru. CODE_PATH_PROVED.
+29.53 FIX — Retry „summary” nie pomaga, jeśli summary już przekracza budżet. CODE_PATH_PROVED.
+29.54 EXTEND — Brak bezstratnego dzielenia i continuation przypiętego do profilu. CONTRACT_PROVED.
+29.55 REFINE — Pełna materializacja/agregacja/serializacja poprzedzają guard; następnie serializacja worker/MCP. CODE_PATH_PROVED.
+29.56 KEEP — Atomic schema jest wyłączony z generic LIVE diagnostics injection. CODE_PATH_PROVED.
+29.57 REFINE — Legacy FULL otrzymuje globalną diagnostykę po workerze; koszt poza profilem. CODE_PATH_PROVED.
+29.58 REFINE — live.ping.connect łączy authority verification, connection, IPC i możliwy wait. CODE_PATH_PROVED.
+29.59 REFINE — snapshot.metadata.validate_identity łączy dwa read, byte compare, JSON decode oraz identity/revision validation. CODE_PATH_PROVED.
+29.60 REFINE — Legacy aggregator wielokrotnie przeszukuje listę events po stages/components. CODE_PATH_PROVED.
+29.61 REVIEW — Disabled atomic spans nadal robią registry lookup, preset validation i nullcontext; test potwierdza brak clock read. CONTRACT_PROVED.
+29.62 EXTEND — Brak pomiaru narzutu włączonej i wyłączonej instrumentacji. CODE_PATH_PROVED.
+29.63 EXTEND — Brak kontrolowanych porównań ON/OFF przy identycznym workload/warunkach. UNKNOWN.
+29.64 EXTEND — Brak pomiarów clock reads, context management, record allocation/append, synchronization, copying, aggregation, sorting, serialization i trace persistence. CODE_PATH_PROVED.
+29.65 EXTEND — Brak pełnego profilowania contextor_profile_analysis: validation, repo resolution, registry/catalog lookup, worker spawn/registration, stdin serialization/transport, worker decode/validation, scope setup, warmup, measured operation, recorder overhead, failure handling, record copy, stats conversion/sort, aggregation, projection, UTF-8 sizing/guard, stdout serialization/transport, facade decode/serialize, wrapper diagnostics, client transport i worker cleanup. Rozróżnić pracę narzędzia, odczyt wyniku i narzut instrumentacji. CODE_PATH_PROVED.
+29.66 REVIEW — Self profiling tą samą infrastrukturą może dać rekurencję/podwójne zliczenie; brak zweryfikowanego rozwiązania. INFERENCE/UNKNOWN.
+29.67 EXTEND — Atomizować rzeczywiste narzędzia MCP zgodnie z MCP-01–28; nie powielać inventory, zachować numerację rejestru.
+29.68 REVIEW — Obecny profiler nie wystarcza sam do benchmarku całego Contextora na innym repo; FULL stages i trzy bounded probes pozostają użyteczne. INFERENCE.
+
+INPUT AND ARCHITECTURE INVENTORY:
+Publiczne async contextor_profile_analysis(repo_path:str, exclude_paths:list[str]|None=None, mode:str="full", scope:str|None=None, presets:list[str]|None=None, samples:int=1, warmup:int=0, result_view:str="summary")->str. Full przyjmuje excludes, odrzuca probe parameters, uruchamia analizę. Catalog zwraca statyczny rejestr bez root check i workera. Probe wymaga jednego exact scope, jawnych niepustych unikalnych presetów tego scope, samples 1–10, warmup 0–3, summary|spans; bool count jest błędem. Walidacja następuje przed workerem i ponownie w workerze. Nie ma trybu read, wyboru profile/session/job, porównania ani dynamicznego scope. MCP facade uruchamia profile_worker przez subprocess JSON, rejestruje i usuwa proces; worker dyspozytuje do legacy profile_runner/build_analysis_profile albo atomic runner/registry/AtomicRecorder/scopes. Atomic wynik istnieje w RAM workera; legacy capture runtime_trace ContextVar i op-id agreguje FULL events po analizie. Generic trace storage to osobny kanał.
+
+HELPERS AND MEASUREMENT:
+MCP invalid/fuzzy_choice_candidates tworzy sugestie; _run_profile_subprocess, _wait_profile_process, _terminate_profile_subprocess obsługują worker/cleanup; registry.get_scope/list_scopes/validate_scope_presets/build_catalog obsługują fixed registry; profile_worker.execute_profile_request waliduje request; atomic.runner.validate_probe_request/run_probe/_stats/_safe_failure/_consistency/_base obsługuje iteracje/statystyki/guard; AtomicRecorder.span/records rejestruje selected spans; reports/live_ipc/snapshot_metadata.run_scope wykonują niezależne operacje. Legacy run_analysis_profile/capture_trace_events/trace_operation/build_analysis_profile zbierają i klasyfikują FULL events. Atomic perf_counter_ns ns; stats ms, min/median/max/p95 nearest rank >=5; wall run_scope excludes worker startup/validation/aggregation/serialization/wrapper/transport. Selected spans obejmują tylko zakres with; brak CPU/self/exclusive. Warmup realnie wykonuje scope, bez statystyk. Failed iteration nie trafia do wall/preset stats; spans view może zachować udane spany nieudanej operacji. No parent-child ID/timestamp; legacy monotonic elapsed ms, stage/component nesting i index worker aggregates not critical path. Legacy output round 3 decimals; atomic float ms. Critical-path sums i nested intervals nie są rozłączne.
+
+REGISTERED ATOMIC SCOPES — DECLARED w registry, REACHABLE przez runner, OBSERVED tylko catalog; nie wykonano probe:
+reports.summary: resolve_path (output_dir/basename/path check), read_bytes (read report), json_decode (UTF-8+JSON); source scopes/reports.py; historical_unverified, OS-cache effects.
+live.ping: connect (existing authority), ping (IPC ping); scopes/live_ipc.py; revision observation only, transport telemetry possible.
+snapshot.metadata: resolve_cache (repo identity/cache), read_metadata, validate_identity (two reads, compare bytes, JSON decode, identity/revision checks); scopes/snapshot_metadata.py; durable_metadata_only, no hydration.
+Każda operacja wykonuje wszystkie kroki mimo selected presets; tylko selected są mierzone. Spany są sekwencyjne w obecnych scopes, bez parent-child relacji. MAX_RECORDS=30 na recorder.
+
+LEGACY FULL SCOPE INVENTORY — nazwy zadeklarowane w profile_analysis.py; emitters facade/coordinator/indexer/report pipeline; agregator wymaga unikalności:
+Single events FULL_ANALYSIS_LEASE_ACQUIRED, FULL_ANALYSIS_BODY_END, FULL_ANALYSIS_END, FULL_ANALYSIS_INDEX_EVIDENCE, FULL_ANALYSIS_LINEAGE_EXTRACTION, FULL_ANALYSIS_LINEAGE_MATERIALIZATION.
+11 FULL_ANALYSIS_STAGE_END: identity_and_setup, indexing, reference_and_collision, graph, validation, metrics, reports, canonical_materialization, persistence, live_publish, finalize.
+FULL_ANALYSIS_STAGE_COMPONENT_END: identity_and_setup {progress_setup,repository_identity,authoritative_state_resolution,cache_reset,analysis_filters_and_index_progress}; reports {basic_report_preparation,artifact_pipeline,sanity_check,layer_reports,git_state,high_risk_writes,global_report_write,incremental_file_state,finalization}; canonical_materialization {setup_and_imports,topology_analytics,collision_canonicalization,artifact_consumption,module_usage_reuse,canonical_validation,lineage_materialization,lineage_query_indexes,state_construction,dependency_matrix,shared_usage_clusters,publish_preparation}; persistence {metadata_and_revision,file_state_payload,snapshot_save}; live_publish {connect,publish,status_handling}. Missing/duplicate daje incomplete; inne trace events mogą istnieć, ale nie są automatycznie widoczne w publicznym profilu. Granice: lease wait, analysis body, total; stages mieszczą się w body, components w stage; lineage materialization jest nested subphase; index worker sums są aggregate, nie critical path. Aktywacja wyłącznie legacy FULL; jednostka ms; agregacja jednego operation_id.
+
+MCP-01–29 COVERAGE MATRIX:
+Kolumny: TOOL | EXISTING_SCOPES | MISSING_ATOMIC_SCOPES | SHARED_SCOPES | PRODUCER_SCOPES | CONSUMER_SCOPES | WRAPPER_SCOPES | TRANSPORT_SCOPES | MEASUREMENT_OVERLAP | EVIDENCE | UNKNOWN.
+Legenda: `none` w EXISTING_SCOPES = brak dedykowanego atomic scope dla narzędzia; `T` = generic runtime_trace MCP telemetry, nie profil atomowy; `F` = legacy FULL producer stages tylko podczas osobnego FULL; `P` = trzy niezależne probes dotyczą wyłącznie MCP-29. Wszystkie wiersze mają brak atomowego consumer/wrapper/transport rozbicia. Missing fazy skrócone, szczegóły pozostają przy wskazanych MCP-ID.
+01 get_project_architecture | none | architecture/report projection 01 | T | F indirect | none | T telemetry | none | producer/reader | audit 01 | exact cost
+02 get_mcp_documentation | none | docs selection/output 02 | T | none | none | T telemetry | none | none established | audit 02 | exact cost
+03 get_live_events | none | events read/filter/page 03 | T | LIVE events indirect | none | T telemetry | IPC unprofiled | trace/retrieval | audit 03 | exact cost
+04 get_module_context | none | module/context 04 | T | F indirect | none | T telemetry | none | producer/reader | audit 04 | exact cost
+05 get_module_blast_radius | none | reverse map/closure 05 | T | F indirect | none | T telemetry | none | graph/seed | audit 05 | exact cost
+06 get_artifact_blast_radius | none | reverse per seed 06 | T | F indirect | none | T telemetry | none | 05 shared graph | audit 06 | exact cost
+07 get_artifacts_for_module | none | registry/catalog/rank 07 | T | F indirect | none | T telemetry | none | registry | audit 07 | exact cost
+08 lookup_artifact_by_symbol | none | exact/fuzzy/catalog 08 | T | F indirect | none | T telemetry | none | identity | audit 08 | exact cost
+09 search_artifacts | none | scan/catalog/rank 09 | T | F indirect | none | T telemetry | none | 10 catalog | audit 09 | exact cost
+10 get_symbol_implementation | none | source/AST/fingerprint 10 | T | F indirect | none | T telemetry | none | source helpers | audit 10 | exact cost
+11 get_source_range | none | source/decode/range 11 | T | none | none | T telemetry | none | source I/O | audit 11 | exact cost
+12 search_source | none | enumerate/read/match 12 | T | none | none | T telemetry | none | source I/O | audit 12 | exact cost
+13 get_file_edit_context | none | resolve/BFS/risk 13 | T | F indirect | none | T telemetry | none | graph | audit 13 | exact cost
+14 get_symbol_call_context | none | calls/BFS/dedup 14 | T | F indirect | none | T telemetry | none | usage producer | audit 14 | exact cost
+15 get_symbol_lineage | none | LIVE query/sections/IPC 15 | T | F lineage indirect | none | T telemetry | IPC unprofiled | producer/query | audit 15 | exact cost
+16 analyze_project | none | admission/queue/worker/job/publish 16 | T | F stages in separate profiler FULL | no end-to-end | T telemetry | worker IPC unprofiled | nested F stages | audit 16 | job total
+17 analyze_layer | none | reuse/fallback/slice/reports 17 | T | F indirect | none | T telemetry | worker unprofiled | metrics/graph | audit 17 | exact cost
+18 analyze_single_file | none | paths/update/builders/reports 18 | T | F/incremental indirect | none | T telemetry | worker unprofiled | deep context | audit 18 | exact cost
+19 get_analysis_status | none | scan/probes/reconcile 19 | T | job events indirect | none | T telemetry | LIVE IPC unprofiled | diagnostics | audit 19 | exact cost
+20 update_file | none | admission/update/persist/receipt 20 | T | incremental trace indirect | none | T telemetry | IPC unprofiled | nested update | audit 20 | exact cost
+21 get_layer_isolation | none | layer graph/metrics 21 | T | F indirect | none | T telemetry | none | graph reuse | audit 21 | exact cost
+22 get_report_diff | none | load/parse/diff/page 22 | T | reports F indirect | none | T telemetry | none | report read | audit 22 | exact cost
+23 describe_canonical_state | none | state/family catalog 23 | T | F indirect | none | T telemetry | LIVE unprofiled | state resolver | audit 23 | exact cost
+24 query_canonical_projection | none | query/lookup/budget 24 | T | F indirect | none | T telemetry | LIVE unprofiled | state query | audit 24 | exact cost
+25 extract_indexed_report_context | none | report/index/identity 25 | T | reports F indirect | none | T telemetry | none | historical report | audit 25 | exact cost
+26 lookup_index_entries | none | registry/lookup/budget 26 | T | F indirect | none | T telemetry | none | registry load | audit 26 | exact cost
+27 get_name_collisions | none | collision/filter/format 27 | T | F collision indirect | none | T telemetry | none | producer/projection | audit 27 | exact cost
+28 contextor_fact_lineage | none | gate/registry/graph/traversal 28 | T | F producers indirect | none | T telemetry | none | static graph | audit 28 | exact cost
+29 contextor_profile_analysis | P and legacy F | facade/worker/aggregate/guard 29 | T | F or three probes | only selected probe spans | T only legacy | worker IPC unprofiled | own work excluded from wall | current code/catalog | overhead
+Numeracja sprawdzona z nagłówkami rejestru: MCP-21=get_layer_isolation; MCP-24=query_canonical_projection. Uwaga w promcie przypisująca get_layer_isolation do MCP-24 jest sprzeczna z tym źródłem; macierz używa rejestru.
+
+OUTPUT FIELD INVENTORY:
+Atomic catalog: schema/status/mode/scopes[{name,description,presets,safety,execution_kind}]. Atomic probe base: schema/mode/scope/selected_presets/samples/warmup/result_view/measurement{timing_unit,clock,absolute_wall_authoritative,includes_worker_startup,measurement_atomicity}. Results: status ok|partial|failed|warmup_failed; wall i presets[*] {count,min_ms,median_ms,max_ms,p95_ms}; consistency {status,observed_revisions?}; outcomes {successful,failed,iterations[{iteration,status,reason?,category?,bytes_read?,json_root_type?,data_source?,live_binding_verified?,observed_revision?,operation?,durable_revision?,snapshot_schema_version?,identity_verified?}],warmup_failure?}; spans view dodaje spans[{preset,iteration,duration_ms,status}]. Atomic guard: schema/status=confirmation_required/mode/estimated_bytes/size_limit/suggested_result_view/scope/selected_presets. Input errors: schema/status=invalid_profile_request/parameter/invalid_value/reason/similar_candidates/allowed_values/retry_instruction/documentation_hint/owning_scope?.
+Legacy: schema/status/operation_id; busy reason_code; incomplete missing/duplicates; invalid_evidence error. Ok: measurement{purpose,absolute_wall_authoritative,lease_wait_ms,analysis_body_ms,total_before_release_ms,total_ms,stage_sum_ms,unattributed_analysis_ms}; stage_breakdown[{stage,critical_path_ms}]; stage_attribution[stage]{reason_code,component_ms,residual_ms,component_sum_ms,coverage_pct,stage_status?,dominant_component?,lineage evidence?}; bottlenecks[{rank,stage,critical_path_ms,share_of_analysis_pct,reason_code,evidence}]; indexing_evidence, lineage_materialization_evidence, aggregate_worker_diagnostics{timing_semantics,source_parse_sum_ms,cache_get_sum_ms,lineage_extract_sum_ms,lineage_extract_event_sum_ms}. Wewnętrzne ns, wyjście ms; statusy i null p95 są semantyczne. Brak pola identity kompletnej generacji profilu.
+
+AUTHORITY, BUDGET, COST, CONCURRENCY, OVERHEAD:
+Atomic record list jest per worker/iteration, bez trwałego katalogu. No parent/child, thread/task/process correlation. Obecne scopes sekwencyjne. Legacy capture ContextVar + operation_id; cross-process correlation nie jest automatyczna. reports.summary=historical_unverified (basename collision), snapshot.metadata=durable_metadata_only, live.ping porównuje tylko observed revisions. Probe JSON size guard 15360 B działa po pełnej materializacji; brak allow_large_output, cursor i odczytu historycznego profilu. Legacy top five bottlenecks przy wszystkich 11 w stage_breakdown. Generic LIVE diagnostics pominięte dla atomic schema; legacy global summary po workerze. Disabled span nie czyta zegara, ale wykonuje registry lookup/validation/nullcontext. Brak kalibracji overhead i ON/OFF comparison; czasy klienta poniżej nie mierzą narzutu profilera. Atomowe braki per MCP-ID są w macierzy.
+
+DIRECT_EVIDENCE — trzy rzeczywiste wywołania, dokładne args, kompletne małe raw responses; UTF-8 B i client ms:
+1. contextor_profile_analysis({"repo_path":"C:\\Temp\\Contextor_Repo","mode":"catalog"}) — 820 B / 5891 ms.
+{"schema": "contextor-atomic-profile/v1", "status": "ok", "mode": "catalog", "scopes": [{"name": "reports.summary", "description": "Read and JSON-decode the existing summary report.", "presets": ["resolve_path", "read_bytes", "json_decode"], "safety": "READ_WITH_OS_CACHE_EFFECTS", "execution_kind": "INDEPENDENT_OPERATION"}, {"name": "live.ping", "description": "Connect to the existing authoritative LIVE service and perform one read-only ping.", "presets": ["connect", "ping"], "safety": "LIVE_READ_WITH_TRANSPORT_TELEMETRY", "execution_kind": "INDEPENDENT_OPERATION"}, {"name": "snapshot.metadata", "description": "Read and validate committed snapshot metadata.", "presets": ["resolve_cache", "read_metadata", "validate_identity"], "safety": "READ_WITH_OS_CACHE_EFFECTS", "execution_kind": "INDEPENDENT_OPERATION"}]}
+2. contextor_profile_analysis({"repo_path":"C:\\Temp\\Contextor_Repo","mode":"probe","scope":"unknown.scope","presets":["ping"]}) — 379 B / 4695 ms; przed workerem.
+{"schema": "contextor-atomic-profile/v1", "status": "invalid_profile_request", "parameter": "scope", "invalid_value": "unknown.scope", "reason": "Unsupported profiling scope.", "similar_candidates": [], "allowed_values": ["reports.summary", "live.ping", "snapshot.metadata"], "retry_instruction": "Choose an exact supported value.", "documentation_hint": "get_mcp_documentation"}
+3. contextor_profile_analysis({"repo_path":"C:\\Temp\\Contextor_Repo","mode":"read"}) — 343 B / 4887 ms; przed workerem.
+{"schema": "contextor-atomic-profile/v1", "status": "invalid_profile_request", "parameter": "mode", "invalid_value": "read", "reason": "Unsupported profiling mode.", "similar_candidates": [], "allowed_values": ["full", "catalog", "probe"], "retry_instruction": "Choose an exact supported value.", "documentation_hint": "get_mcp_documentation"}
+Nie uruchomiono probe/FULL ani nowych pomiarów profilera. Brak runtime hotspot/overlap witness i narzutu instrumentacji. Czasy klienta nie są benchmarkiem. Nie znaleziono dedykowanego profilu w repo inventory; nie dowodzi to braku danych historycznych w niedostępnym private trace/cache storage.
+
+AGENT EXPERIENCE:
+Catalog jest użyteczny do odkrycia bezpiecznych scopes, lecz mode=full jako default jest ryzykowny dla pasywnego pytania. Trzy probes mierzą ograniczone operacje, nie koszty wszystkich MCP. Legacy FULL daje zgrubne stages, lecz heurystyczne reason_codes i overlap wymagają znajomości semantyki. Brak trwałego odczytu profilu, identity, wersji i cache state ogranicza porównania. Output nie ma projekcji pól; guard może zastąpić wszystkie wyniki. Nie można z tych odpowiedzi ustalić root cause wolnego konkretnego tool ani narzutu profilera.
+
+UNKNOWN:
+Rzeczywiste hotspoty, overlap i wartości liczników bez profilu runtime; historyczne profile w private storage; dokładny koszt ON/OFF, trace locks i cross-process capture; zewnętrzni konsumenci endpointu.
+
+AUDITOR DECISION:
+Zachować i rozbudować istniejące mechanizmy; nie tworzyć automatycznie trzeciego silnika. W przyszłości zapewnić atomowe pomiary rzeczywistych operacji i modularność per MCP tool przy wspólnej infrastrukturze; inclusive/exclusive timing i korelację współbieżności; rozdzielenie producenta/konsumenta; mierzalny overhead; reprodukowalne benchmarki; pasywny odczyt profili; konfigurowalny zwarty output. Nie optymalizować na podstawie niezweryfikowanej interpretacji overlap. Architektura szczegółowa dopiero w syntezie MCP-01–29; dostosowywać profiler do docelowych mechanizmów refaktoryzowanych narzędzi i kontrolować narzut.
+
+=== END MCP-29 ===
