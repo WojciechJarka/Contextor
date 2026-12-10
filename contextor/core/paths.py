@@ -15,6 +15,7 @@ Rules enforced here:
 
 import hashlib
 import os
+import uuid
 from pathlib import Path
 
 # ==========================================================
@@ -102,6 +103,140 @@ def output_dir() -> Path:
     """
 
     return _env_dir("CONTEXTOR_OUTPUT_DIR") or package_root() / "output"
+
+
+def repository_output_dir(
+    repo_path: str | Path,
+    *,
+    base: str | Path | None = None,
+) -> Path:
+    """Resolve the output namespace of a registered repository."""
+    from contextor.core.repository_identity import (
+        RepositoryIdentityError,
+        registry_meta_path,
+    )
+
+    meta_path = registry_meta_path(repo_path)
+
+    if meta_path is None:
+        raise RepositoryIdentityError(
+            f"Repository is not registered: "
+            f"{Path(repo_path).expanduser().resolve()}"
+        )
+
+    output_root = (
+        output_dir()
+        if base is None
+        else Path(base).expanduser().resolve()
+    )
+
+    return (
+        output_root
+        / "repositories"
+        / meta_path.parent.name
+    )
+
+
+def report_scope_dir(
+    repo_path: str | Path,
+    scope: str = "full",
+    target: str | Path | None = None,
+) -> Path:
+    """Resolve a report namespace without creating directories."""
+    root = Path(repo_path).expanduser().resolve()
+
+    if scope == "full":
+        if target is not None:
+            raise ValueError(
+                "FULL report scope cannot have a target"
+            )
+
+        return repository_output_dir(root) / "full"
+
+    scope_dirs = {
+        "layer": "layers",
+        "automatic_layer": "automatic_layers",
+        "single_file": "files",
+    }
+
+    if scope not in scope_dirs:
+        raise ValueError(f"Unknown report scope: {scope}")
+
+    if target is None:
+        raise ValueError(
+            f"Report scope {scope!r} requires a target"
+        )
+
+    candidate = Path(target).expanduser()
+
+    if not candidate.is_absolute():
+        candidate = root / candidate
+
+    candidate = candidate.resolve()
+
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(
+            "Report target is outside the repository"
+        ) from exc
+
+    if scope == "single_file" and relative == Path("."):
+        raise ValueError(
+            "Single-file report target cannot be the repository root"
+        )
+
+    scope_key = relative.as_posix()
+
+    digest = hashlib.sha256(
+        scope_key.encode("utf-8")
+    ).hexdigest()
+
+    return (
+        repository_output_dir(root)
+        / scope_dirs[scope]
+        / digest
+    )
+
+
+def current_report_dir(
+    repo_path: str | Path,
+    scope: str = "full",
+    target: str | Path | None = None,
+) -> Path:
+    """Resolve the current report directory for one scope."""
+    return report_scope_dir(
+        repo_path, scope, target
+    ) / "current"
+
+
+def new_report_run_id() -> str:
+    """Create an analysis report run identity."""
+    return uuid.uuid4().hex
+
+
+def snapshot_report_dir(
+    repo_path: str | Path,
+    run_id: str,
+    scope: str = "full",
+    target: str | Path | None = None,
+) -> Path:
+    """Resolve one explicitly identified report snapshot."""
+    if (
+        not isinstance(run_id, str)
+        or len(run_id) != 32
+        or any(
+            character not in "0123456789abcdef"
+            for character in run_id
+        )
+    ):
+        raise ValueError("Invalid report run identity")
+
+    return (
+        report_scope_dir(repo_path, scope, target)
+        / "snapshots"
+        / run_id
+    )
 
 
 def resolve_report_path(path: str | Path) -> Path:

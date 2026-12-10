@@ -688,3 +688,11 @@ Kryteria szczegółowe audytor ustali przed implementacją każdego mechanizmu. 
 ## Pierwszy etap implementacyjny — decyzja audytora
 
 R01 zaczyna się od mechanizmu odpowiedzialnego za **MCP-25.01**, potwierdzone fałszywe fakty między repozytoriami. Pierwsza podfaza ustala wspólny kontrakt tożsamości raportu, repozytorium i registry. Nie jest to lokalny warunek w `extract_indexed_report_context`. Całe registry, storage i LIVE nie są przebudowywane bez dowodu potrzeby. Zamknięte wcześniej mechanizmy storage security i admission pozostają poza zakresem, chyba że pojawi się nowy dowód usterki.
+
+## Stan R01-I1 — historyczny indeks raportu compact
+
+R01-I1 ma PASS implementacyjny. `contextor/core/report_identity.py` wiąże raport compact schema-v4 z `repo_id`, `report_id`, digestem treści oraz digestem utrwalonego historycznego katalogu module/artifact ID i ścieżek modułów. Producent FULL oraz producent layer tworzą to wiązanie w transakcji registry. Odczyt przez `read_bound_report` odmawia niezgodnego repozytorium, zmienionej treści, brakującego lub uszkodzonego indeksu, duplikatów kluczy JSON, niepoprawnych referencji ID i błędnego przypisania definer. MCP i GUI używają tego historycznego katalogu; indexed MCP zachowuje identyfikatory, named je rozwiązuje, a odpowiedzi dołączają `report_identity` i `source_report_digest`. Current i snapshot są odczytywane przez ten sam admission contract.
+
+Celowany projektowy CPython 3.15.2: 117 testów przeszło (2 ostrzeżenia zależności); późniejszy celowany przebieg trzech modułów po uzupełnieniu regresji GUI: 68 testów przeszło (te same 2 ostrzeżenia). Pokryto ścisłą granicę JSON, integralność treści, podstawienie indeksu, repozytoria z identycznymi tekstowymi ID, rzeczywiste usunięcie ID przez GC, selekcję MCP i GUI oraz admission current/snapshot FULL i layer. Pełnego suite ani produkcyjnego FULL nie uruchamiano.
+
+Otwarte ograniczenia: runtime MCP nie został przeładowany ani zweryfikowany; PASS implementacyjny nie jest certyfikacją LIVE. R01-I1 wiąże raport compact z repozytorium i historycznym katalogiem ID, lecz nie izoluje całej przestrzeni plików output ani pozostałych rodzajów raportów. Wspólne current/snapshot i basename lookup pozostają przedmiotem R01-I2 discovery. Klasyfikacje źródłowe w traceability pozostają bez zmian; ta sekcja nie zamyka całego R01.
