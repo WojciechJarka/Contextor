@@ -80,10 +80,11 @@ def test_successful_layer_analysis_keeps_root_identity_and_populates_dictionarie
     )
     assert "core.alpha" in modules["path_to_id"]
     output = isolated_dirs / "output"
-    current = json.loads((output / f"{sample_repo.name}_core_artifacts_compact.json").read_text(encoding="utf-8"))
+    from contextor.core.report_identity import read_bound_report
+    current, _ = read_bound_report(output / f"{sample_repo.name}_core_artifacts_compact.json", sample_repo)
     snapshots = list(output.glob(f"{sample_repo.name}_*/{sample_repo.name}_core_artifacts_compact.json"))
     assert len(snapshots) == 1
-    snapshot = json.loads(snapshots[0].read_text(encoding="utf-8"))
+    snapshot, _ = read_bound_report(snapshots[0], sample_repo)
     assert current == snapshot
     assert current["_format_version"] == "4"
     assert current["report_identity"]["report_id"]

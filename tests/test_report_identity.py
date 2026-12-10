@@ -21,15 +21,15 @@ from contextor.core.reporting_engine.formatting import save_json
 from contextor.core.reporting_layer.artifact_usage_report_compact import save_compact_artifact_report
 
 
-def bound_report(root: Path, symbol: str = "run"):
+def bound_report(root: Path, symbol: str = "run", module_name: str = "pkg"):
     root.mkdir(parents=True, exist_ok=True)
     source = root / "pkg.py"
     source.write_text("def run(): pass\n", encoding="utf-8")
     registry = PersistentIdentityRegistry(str(root))
     with registry.transaction():
-        registry.sync_with_workspace({"pkg"}, {f"pkg::{symbol}"})
-        module_id = registry.get_module_id("pkg")
-        artifact_id = registry.get_artifact_id(f"pkg::{symbol}")
+        registry.sync_with_workspace({module_name}, {f"{module_name}::{symbol}"})
+        module_id = registry.get_module_id(module_name)
+        artifact_id = registry.get_artifact_id(f"{module_name}::{symbol}")
         raw = {
             "_format_version": "3",
             "runtime": {},
@@ -52,7 +52,7 @@ def bound_report(root: Path, symbol: str = "run"):
             "core_extraction_candidates": [],
         }
         report = bind_compact_artifact_report(
-            raw, registry, {"pkg": SimpleNamespace(path="pkg.py")}
+            raw, registry, {module_name: SimpleNamespace(path="pkg.py")}
         )
     path = root / "report.json"
     path.write_bytes(_canonical_bytes(report))
@@ -61,12 +61,21 @@ def bound_report(root: Path, symbol: str = "run"):
 
 def test_cross_repository_and_historical_registry_mutation(tmp_path):
     a, path_a, registry_a, module_id, artifact_id = bound_report(tmp_path / "a" / "same")
-    _, _, _, _, _ = bound_report(tmp_path / "b" / "same", "other")
+    _, _, registry_b, module_id_b, artifact_id_b = bound_report(tmp_path / "b" / "same", "other", "other_module")
+    assert (module_id, artifact_id) == (module_id_b, artifact_id_b)
+    assert registry_a._state["module_registry"]["id_to_path"][module_id] != registry_b._state["module_registry"]["id_to_path"][module_id_b]
+    assert registry_a._state["artifact_registry"]["id_to_path"][artifact_id] != registry_b._state["artifact_registry"]["id_to_path"][artifact_id_b]
     with pytest.raises(ReportIdentityError, match="report_repository_mismatch"):
         read_bound_report(path_a, tmp_path / "b" / "same")
     with registry_a.transaction():
         registry_a.sync_with_workspace(set(), set())
-        registry_a.run_garbage_collector()
+        assert module_id in registry_a._state["module_recovery"]
+        assert artifact_id in registry_a._state["artifact_recovery"]
+        registry_a.run_garbage_collector(max_module_recovery_bytes=0, max_artifact_recovery_bytes=0)
+    assert module_id not in registry_a._state["module_recovery"]
+    assert artifact_id not in registry_a._state["artifact_recovery"]
+    assert module_id not in registry_a._state["module_registry"]["id_to_path"]
+    assert artifact_id not in registry_a._state["artifact_registry"]["id_to_path"]
     loaded, catalog = read_bound_report(path_a, tmp_path / "a" / "same")
     assert loaded == a
     assert catalog.modules[module_id] == "pkg"
@@ -118,14 +127,17 @@ def test_body_and_binding_mutation(tmp_path):
 def test_same_repo_binding_substitution_and_index_digest_mutation(tmp_path):
     first, path, registry, _, _ = bound_report(tmp_path / "repo")
     with registry.transaction():
+        registry.sync_with_workspace({"pkg", "other"}, {"pkg::run"})
         different_body = copy.deepcopy(first)
         different_body["_format_version"] = "3"
         next(iter(different_body["artifacts"].values()))["consumer_count"] = 2
-        second = bind_compact_artifact_report(
-            different_body,
-            registry,
-            {"pkg": SimpleNamespace(path="pkg.py")},
-        )
+        second = bind_compact_artifact_report(different_body, registry, {"pkg": SimpleNamespace(path="pkg.py")})
+    assert first["report_identity"]["index_digest"] != second["report_identity"]["index_digest"]
+    bad = copy.deepcopy(first)
+    bad["report_identity"]["index_digest"] = second["report_identity"]["index_digest"]
+    path.write_bytes(_canonical_bytes(bad))
+    with pytest.raises(ReportIdentityError, match="report_digest_mismatch"):
+        read_bound_report(path, tmp_path / "repo")
     for copied_digest in (False, True):
         bad = copy.deepcopy(first)
         bad["report_identity"] = second["report_identity"]
@@ -166,6 +178,23 @@ def test_existing_wrong_definer_is_rejected_with_valid_digest(tmp_path):
         next(iter(raw["artifacts"].values()))["definer_module"] = other_id
         with pytest.raises(ReportIdentityError, match="artifact_definer_identity_mismatch"):
             bind_compact_artifact_report(raw, registry, {"pkg": SimpleNamespace(path="pkg.py")})
+
+
+def test_reader_rejects_existing_wrong_definer_with_independent_digest(tmp_path):
+    report, path, registry, _, artifact_id = bound_report(tmp_path / "repo")
+    with registry.transaction():
+        registry.sync_with_workspace({"pkg", "other"}, {"pkg::run"})
+        other_id = registry.get_module_id("other")
+        raw = {k: v for k, v in report.items() if k not in {"report_identity", "report_digest"}}
+        raw["_format_version"] = "3"
+        report = bind_compact_artifact_report(raw, registry, {"pkg": SimpleNamespace(path="pkg.py")})
+    report["artifacts"][artifact_id]["definer_module"] = other_id
+    unsigned = {k: v for k, v in report.items() if k != "report_digest"}
+    serialized = json.dumps(unsigned, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    report["report_digest"] = hashlib.sha256(serialized).hexdigest()
+    path.write_bytes(_canonical_bytes(report))
+    with pytest.raises(ReportIdentityError, match="artifact_definer_identity_mismatch"):
+        read_bound_report(path, tmp_path / "repo")
 
 
 @pytest.mark.parametrize("raw", [

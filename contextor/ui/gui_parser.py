@@ -38,7 +38,7 @@ def find_contextor_registry(repo_path):
 
 
 def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
-    """Rewrite a complete compact report through the shared active/recovery validator."""
+    """Rewrite a verified compact report with its historical index."""
 
     if not os.path.exists(json_path):
         raise FileNotFoundError(f"File {json_path} does not exist.")
@@ -55,8 +55,8 @@ def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
     rewritten_data = {
         "_format_version": "4_text",
         "_format_note": (
-            "Rewritten from schema v3 using persistent identity registries "
-            "and recovery dictionaries."
+            "Named projection of a verified schema-v4 compact "
+            "artifact report using its historical index."
         ),
         "report_header": data.get("report_header", {}),
         "runtime": data.get("runtime", {}),
@@ -102,9 +102,7 @@ def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
     return output_path
 
 # ==========================================================
-# WARNING: INDEXED DEPENDENCY
-# This parser expects a Compact Artifacts Report (schema v3) 
-# and requires an associated index_dictionary.json.
+# This parser requires a verified schema-v4 compact report and its historical index.
 # ==========================================================
 def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output", public_api_only=False):
     """Select complete indexed artifact blocks and save their resolved text form."""
@@ -128,7 +126,10 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output"
 
     parsed_data = {
         "_format_version": "4_text",
-        "_format_note": data.get("_format_note", ""),
+        "_format_note": (
+            "Filtered named projection of a verified schema-v4 "
+            "compact artifact report using its historical index."
+        ),
         "report_header": data.get("report_header", {}),
         "runtime": data.get("runtime", {}),
         "debug_info": data.get("debug_info", {}),

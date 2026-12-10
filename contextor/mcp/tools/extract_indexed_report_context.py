@@ -122,8 +122,10 @@ def extract_indexed_report_context(
                     },
                 }
 
+            result["report_identity"] = report["report_identity"]
+            result["source_report_digest"] = report["report_digest"]
             if fields is not None:
-                allowed_fields = set(result) | {"report_identity", "source_report_digest"}
+                allowed_fields = set(result)
                 unknown_fields = sorted(set(fields) - allowed_fields)
                 if unknown_fields:
                     return json.dumps({

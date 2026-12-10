@@ -140,14 +140,9 @@ def test_first_global_run_writes_canonical_and_timestamped_snapshot(
     assert len(snapshots) == 1
     assert (snapshots[0] / f"{repo_name}_summary.json").is_file()
     assert (snapshots[0] / f"{repo_name}_summary.md").is_file()
-    current_compact = json.loads((output / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
-    snapshot_compact = json.loads((snapshots[0] / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
-    assert current_compact == snapshot_compact
-    assert current_compact["_format_version"] == "4"
-    assert current_compact["report_identity"]["report_id"]
-    assert current_compact["report_digest"]
-    current_compact = json.loads((output / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
-    snapshot_compact = json.loads((snapshots[0] / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
+    from contextor.core.report_identity import read_bound_report
+    current_compact, _ = read_bound_report(output / f"{repo_name}_artifacts_compact.json", sample_repo)
+    snapshot_compact, _ = read_bound_report(snapshots[0] / f"{repo_name}_artifacts_compact.json", sample_repo)
     assert current_compact == snapshot_compact
     assert current_compact["_format_version"] == "4"
     assert current_compact["report_identity"]["report_id"]
