@@ -2,7 +2,7 @@
   "version": "1.0.0",
   "tool": "extract_indexed_report_context",
   "purpose": [
-    "[OPTIMIZED] Extracts matching blocks from an indexed artifact report with progressive disclosure and representation negotiation."
+    "Extracts matching blocks from a repository-bound compact artifact report (format v4) using its verified historical index."
   ],
   "parameters": [
     "repo_path (string, required): canonical repository root.",
@@ -20,15 +20,16 @@
     "2. When representation is 'auto', performs candidate size negotiation and returns a compact decision response if indexed representation saves significant payload size.",
     "3. Non-None representation takes deterministic precedence over resolve_indices.",
     "4. evidence_limit (default 3) bounds nested consumer evidence (consumer_modules or consumer_module_indices) and attaches companion truncation flags and expand retry descriptors.",
-    "5. Read-only report extraction tool; does not mutate state."
+    "5. Admission verifies strict JSON, report body digest, repository identity, historical index digest, and indexed references before any filtering or projection. Unbound v3 reports are not migrated automatically.",
+    "6. Historical index_source=active means active when this report's catalog was produced, not active in the current registry. report_id identifies one report instance; index_digest identifies its historical catalog; neither is canonical_revision."
   ],
   "freshness": [],
   "errors": [
-    "Resolution is index-first and shared with the GUI parser. Queries may use an\nartifact/module ID, a ``.py`` path, a full ``module::symbol`` key, or explicit\n``file:``, ``module:``, ``symbol:`` and ``artifact:`` prefixes. Exact matches\nare never replaced by fuzzy guesses; ambiguous and missing queries remain\nexplicit. Active dictionaries fall back to both recovery dictionaries, while\nblocks with unresolved artifact or definer IDs are omitted with diagnostics.",
-    "Omit ``report_path`` to read the current compact artifact report. ``max_items``\ncontrols the number of complete artifact blocks (default 20); pass ``None``\nfor every match. ``total_artifact_count`` and ``truncated`` expose omitted\nmatches. ``fields`` projects top-level keys after bounding; accepted names\nare the keys returned by the shared indexed-query resolver plus\n``total_artifact_count``, ``truncated``, and ``data_source``. Invalid\nprojections return the exact current allowlist."
+    "Resolution is index-first and shared with the GUI parser. Queries may use an artifact/module ID, a .py path, a full module::symbol key, or explicit prefixes. Ambiguity remains explicit. Missing or corrupt historical catalogs, foreign repository identity, invalid JSON and unresolved indexed references refuse interpretation without current-registry fallback.",
+    "Omit report_path to read the current compact artifact report. max_items bounds complete blocks and evidence_limit bounds nested consumers. report_identity and source_report_digest remain present in successful responses even with fields=[]. Indexed historical IDs must be resolved by repeating the same query against the same report_path with representation=named, comparing report_id and index_digest."
   ],
   "usage_notes": [
-    "LLM use: prefer this over reading a whole compact JSON when one file, symbol, or\nID is relevant. Inspect resolution/diagnostics and narrow an ambiguous query;\ndo not treat suggestions as confirmed matches. Use ``lookup_index_entries`` to resolve indexed IDs in batch."
+    "Inspect resolution and diagnostics; narrow ambiguous queries without treating suggestions as matches. Do not send historical IDs to lookup_index_entries, which reads the current registry. This report has no claimed canonical revision."
   ],
   "examples": []
 }

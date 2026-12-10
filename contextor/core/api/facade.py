@@ -41,6 +41,7 @@ from contextor.core.reporting_engine.persistent_registry import (
 
 from contextor.core.reporting_layer.artifact_usage_report import generate_artifact_usage_report
 from contextor.core.reporting_layer.artifact_usage_report_compact import compact_artifact_report
+from contextor.core.report_identity import bind_compact_artifact_report
 from contextor.core.reporting_layer.reporting_llm import generate_llm_markdown
 from contextor.core.reporting_layer.reporting_single_file import (
     generate_single_file_report,
@@ -2062,6 +2063,9 @@ class ContextorFacade:
             report_header=report_header,
             index_dict=index_dict,
         )
+            layer_sliced_reports["artifacts_compact"] = bind_compact_artifact_report(
+                layer_sliced_reports["artifacts_compact"], registry, modules
+            )
 
         if log:
             log(f"Saving 5 layer reports for '{layer_name}'...")

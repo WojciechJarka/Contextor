@@ -79,3 +79,11 @@ def test_successful_layer_analysis_keeps_root_identity_and_populates_dictionarie
         (registry_dir / "module_registry.json").read_text(encoding="utf-8")
     )
     assert "core.alpha" in modules["path_to_id"]
+    output = isolated_dirs / "output"
+    current = json.loads((output / f"{sample_repo.name}_core_artifacts_compact.json").read_text(encoding="utf-8"))
+    snapshots = list(output.glob(f"{sample_repo.name}_*/{sample_repo.name}_core_artifacts_compact.json"))
+    assert len(snapshots) == 1
+    snapshot = json.loads(snapshots[0].read_text(encoding="utf-8"))
+    assert current == snapshot
+    assert current["_format_version"] == "4"
+    assert current["report_identity"]["report_id"]

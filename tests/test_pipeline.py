@@ -140,6 +140,18 @@ def test_first_global_run_writes_canonical_and_timestamped_snapshot(
     assert len(snapshots) == 1
     assert (snapshots[0] / f"{repo_name}_summary.json").is_file()
     assert (snapshots[0] / f"{repo_name}_summary.md").is_file()
+    current_compact = json.loads((output / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
+    snapshot_compact = json.loads((snapshots[0] / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
+    assert current_compact == snapshot_compact
+    assert current_compact["_format_version"] == "4"
+    assert current_compact["report_identity"]["report_id"]
+    assert current_compact["report_digest"]
+    current_compact = json.loads((output / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
+    snapshot_compact = json.loads((snapshots[0] / f"{repo_name}_artifacts_compact.json").read_text(encoding="utf-8"))
+    assert current_compact == snapshot_compact
+    assert current_compact["_format_version"] == "4"
+    assert current_compact["report_identity"]["report_id"]
+    assert current_compact["report_digest"]
 
 
 def test_per_analysis_excludes_merge_with_gui_state_without_persisting(
@@ -302,9 +314,11 @@ def test_artifact_pipeline_builds_all_views_from_one_full_report(monkeypatch):
 
     class Transaction:
         def __enter__(self):
+            calls["in_registry_transaction"] = True
             return self
 
         def __exit__(self, *_args):
+            calls["in_registry_transaction"] = False
             return False
 
     class FakeArtifactRegistry:
@@ -353,6 +367,14 @@ def test_artifact_pipeline_builds_all_views_from_one_full_report(monkeypatch):
             "same_index": index_dict is index,
         },
     )
+    def fake_bind(report, registry, modules):
+        assert calls["in_registry_transaction"] is True
+        assert isinstance(registry, FakeArtifactRegistry)
+        assert set(modules) == {"pkg.one"}
+        calls["bound"] = True
+        return report
+
+    monkeypatch.setattr(artifact_pipeline, "bind_compact_artifact_report", fake_bind)
 
     def fake_analytics(**kwargs):
         calls["analytics"] = kwargs
@@ -383,6 +405,7 @@ def test_artifact_pipeline_builds_all_views_from_one_full_report(monkeypatch):
     assert full_report["report_header"]["data_source"] == "artifacts"
     assert calls["sync"] == ({"pkg.one"}, {"pkg.one::run"})
     assert calls["garbage_collected"] is True
+    assert calls["bound"] is True
     assert calls["analytics"]["artifact_data"] is full_report
     assert calls["analytics"]["index_dict"] is index
 

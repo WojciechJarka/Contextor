@@ -12,11 +12,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from contextor.core.report_query import (
-    catalog_from_registry,
     filter_public_artifact_report,
     query_indexed_report,
     rewrite_selected_indices,
 )
+from contextor.core.report_identity import read_bound_report
 from contextor.ui import theme
 from contextor.ui.path_memory import load_state, save_state
 from contextor.ui.progress_widget import create_progress_bar, run_with_progress
@@ -45,20 +45,15 @@ def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
 
     base_name = os.path.basename(json_path)
 
-    with open(json_path, encoding="utf-8") as f:
-        data = json.load(f)
-
-    if str(data.get("_format_version", "1")) != "3":
-        raise Exception("This tool requires an indexed compact report (schema v3).")
+    data, catalog = read_bound_report(json_path, repo_path)
 
     artifacts = data.get("artifacts", {})
     if not isinstance(artifacts, dict):
         raise Exception("Report must contain an 'artifacts' object.")
-    catalog = catalog_from_registry(repo_path)
     rewritten_artifacts, diagnostics = rewrite_selected_indices(artifacts, catalog)
 
     rewritten_data = {
-        "_format_version": "3_text",
+        "_format_version": "4_text",
         "_format_note": (
             "Rewritten from schema v3 using persistent identity registries "
             "and recovery dictionaries."
@@ -71,6 +66,8 @@ def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
         "shared_artifact_count": data.get("shared_artifact_count", 0),
         "index_diagnostics": diagnostics,
         "artifacts": rewritten_artifacts,
+        "report_identity": data["report_identity"],
+        "source_report_digest": data["report_digest"],
     }
 
     if "shared_artifact_keys" in data:
@@ -115,15 +112,10 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output"
     if not os.path.exists(json_path):
         raise FileNotFoundError(f"File {json_path} does not exist.")
 
-    with open(json_path, encoding="utf-8") as f:
-        data = json.load(f)
-
-    if str(data.get("_format_version", "1")) != "3":
-        raise Exception("This parser requires an indexed compact report (schema v3). Please use the newest Contextor to generate reports.")
+    data, catalog = read_bound_report(json_path, repo_path)
 
     if not isinstance(data.get("artifacts"), dict) or not data["artifacts"]:
         raise Exception("Report must contain 'artifacts'.")
-    catalog = catalog_from_registry(repo_path)
     query_data = filter_public_artifact_report(data, catalog) if public_api_only else data
     query_result = query_indexed_report(
         query_data,
@@ -135,7 +127,7 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output"
     filtered_artifacts = query_result["artifacts"]
 
     parsed_data = {
-        "_format_version": "3",
+        "_format_version": "4_text",
         "_format_note": data.get("_format_note", ""),
         "report_header": data.get("report_header", {}),
         "runtime": data.get("runtime", {}),
@@ -146,6 +138,8 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output"
         "query_resolution": query_result["resolution"],
         "query_diagnostics": query_result["diagnostics"],
         "artifacts": filtered_artifacts,
+        "report_identity": data["report_identity"],
+        "source_report_digest": data["report_digest"],
     }
 
     sanitized_name = search_term.replace(".", "_").replace("/", "_")

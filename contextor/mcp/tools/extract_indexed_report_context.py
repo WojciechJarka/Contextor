@@ -2,9 +2,10 @@ import json
 from pathlib import Path
 
 from contextor.core import report_query
+from contextor.core.report_identity import ReportIdentityError, read_bound_report
+from contextor.core.repository_identity import RepositoryIdentityError
 from contextor.mcp import query_helpers
 from contextor.mcp import representation as mcp_rep
-from contextor.mcp import runtime as mcp_runtime
 from contextor.mcp import report_helpers
 
 
@@ -43,32 +44,7 @@ def extract_indexed_report_context(
         if not selected_path or not selected_path.is_file():
             return "Error: No indexed artifact report found. Run analysis or pass report_path."
 
-        report = json.loads(selected_path.read_text(encoding="utf-8"))
-        engine = mcp_runtime.get_or_init_engine(root)
-        live_registry = getattr(engine, "registry", None) if engine else None
-        use_live_registry = (
-            engine is not None
-            and getattr(engine, "provenance", None) == "live"
-            and not getattr(engine.state, "resync_required", False)
-            and live_registry is not None
-        )
-        module_paths = None
-        if engine:
-            module_paths = {
-                str(module_name): str(module.path)
-                for module_name, module in engine.state.modules.items()
-                if getattr(module, "path", None)
-            }
-        if use_live_registry:
-            with live_registry.read_transaction():
-                catalog = report_query.catalog_from_registry_state(
-                    live_registry._state,
-                    module_paths=module_paths,
-                )
-        else:
-            catalog = report_query.catalog_from_registry(
-                str(root), module_paths=module_paths
-            )
+        report, catalog = read_bound_report(selected_path, root)
         if public_api_only:
             report = report_query.filter_public_artifact_report(report, catalog)
 
@@ -147,7 +123,7 @@ def extract_indexed_report_context(
                 }
 
             if fields is not None:
-                allowed_fields = set(result)
+                allowed_fields = set(result) | {"report_identity", "source_report_digest"}
                 unknown_fields = sorted(set(fields) - allowed_fields)
                 if unknown_fields:
                     return json.dumps({
@@ -159,6 +135,9 @@ def extract_indexed_report_context(
 
             if expand_descriptor is not None:
                 result["expand"] = expand_descriptor
+
+            result["report_identity"] = report["report_identity"]
+            result["source_report_digest"] = report["report_digest"]
 
             return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -174,6 +153,8 @@ def extract_indexed_report_context(
             "total_artifact_count",
             "truncated",
             "data_source",
+            "report_identity",
+            "source_report_digest",
         }
         if fields is not None:
             unknown_fields = sorted(set(fields) - domain_allowed)
@@ -283,13 +264,16 @@ def extract_indexed_report_context(
             if expand_descriptor is not None:
                 cand_res["expand"] = expand_descriptor
 
+            cand_res["report_identity"] = report["report_identity"]
+            cand_res["source_report_digest"] = report["report_digest"]
+
             if target_rep == "named":
                 cand_res["representation"] = "named"
                 if expand_rep == "auto":
                     cand_res["requested_representation"] = "auto"
             elif target_rep == "indexed":
                 cand_res["representation"] = "indexed"
-                cand_res["resolve_via"] = "lookup_index_entries"
+                cand_res["resolve_with"] = "Repeat this query against the same report_path with representation='named'; compare report_id and index_digest."
 
             return cand_res
 
@@ -376,7 +360,22 @@ def extract_indexed_report_context(
             "sizes": sizes,
             "evidence": evidence,
             "options": options,
+            "report_identity": report["report_identity"],
+            "source_report_digest": report["report_digest"],
         }
         return json.dumps(decision_res, indent=2, ensure_ascii=False)
+    except ReportIdentityError as exc:
+        return json.dumps({
+            "status": "report_identity_unavailable",
+            "reason": exc.reason,
+            "report_path": str(selected_path),
+        }, ensure_ascii=False, indent=2)
+    except RepositoryIdentityError as exc:
+        return json.dumps({
+            "status": "report_identity_unavailable",
+            "reason": "repository_identity_unavailable",
+            "detail": str(exc),
+            "report_path": str(selected_path),
+        }, ensure_ascii=False, indent=2)
     except Exception as e:
         return f"Error extracting indexed report context: {e}"

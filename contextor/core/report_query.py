@@ -51,6 +51,7 @@ class IndexCatalog:
     module_paths: Mapping[str, str] | None = None
     recovered_modules: Mapping[str, str] | None = None
     recovered_artifacts: Mapping[str, str] | None = None
+    historical: bool = False
 
 
 def registry_maps_from_state(state: Mapping[str, Any]) -> tuple[dict, dict, dict, dict]:
@@ -394,9 +395,24 @@ def resolve_index_query(
             for module_id, module_name in recovered_modules.items()
             if module_id not in catalog.modules
         ]
+        if query_kind == "file" and catalog.historical and module_report_ids is not None:
+            for module_id in module_report_ids:
+                module_name = catalog.modules.get(module_id)
+                if module_name is not None and not (catalog.module_paths or {}).get(module_name):
+                    return {
+                        "status": "unavailable",
+                        "query": query,
+                        "query_kind": query_kind,
+                        "reason": "historical_module_paths_incomplete",
+                        "matches": [],
+                        "suggestions": [],
+                    }
         for module_id, module_name, index_source in indexed_modules:
-            module_path = (catalog.module_paths or {}).get(module_name) or _derived_module_path(module_name)
-            module_path = module_path.replace("\\", "/")
+            module_path = (catalog.module_paths or {}).get(module_name)
+            if not module_path and not catalog.historical:
+                module_path = _derived_module_path(module_name)
+            if module_path:
+                module_path = module_path.replace("\\", "/")
             if query_kind == "module":
                 if module_name == normalized:
                     score, match_kind = 100, "exact_module"
@@ -406,6 +422,8 @@ def resolve_index_query(
                     continue
             else:
                 assert normalized is not None
+                if not module_path:
+                    continue
                 if module_path == normalized:
                     score, match_kind = 100, "exact_path"
                 elif module_path.casefold() == normalized.casefold():
@@ -426,7 +444,9 @@ def resolve_index_query(
                     module_report_ids,
                     path=module_path,
                     path_source=(
-                        "index" if module_name in (catalog.module_paths or {}) else "derived"
+                        "index" if module_name in (catalog.module_paths or {}) else (
+                            "unavailable" if catalog.historical else "derived"
+                        )
                     ),
                     index_source=index_source,
                 )
@@ -681,6 +701,26 @@ def rewrite_selected_indices(
                 rewritten_dict[key] = rewritten_item
             return rewritten_dict
         return value
+
+    def rewrite_historical_usage(usage: dict, artifact_id: str) -> dict:
+        result = {}
+        for category, values in usage.items():
+            items = []
+            is_detail = category.endswith("_detail") or category == "ambiguous_calls_module_indices"
+            for position, item in enumerate(values):
+                field = f"usage.{category}[{position}]"
+                if is_detail and isinstance(item, dict):
+                    rewritten_item = dict(item)
+                    if "module" in rewritten_item:
+                        rewritten_item["module"] = rewrite_nested_module_ids(
+                            rewritten_item["module"], artifact_id, f"{field}.module"
+                        )
+                else:
+                    rewritten_item = rewrite_nested_module_ids(item, artifact_id, field)
+                items.append(rewritten_item)
+            result[category] = items
+        return result
+
     for artifact_id, original in blocks.items():
         resolved_artifact, artifact_source = artifact_name(artifact_id)
         if resolved_artifact is None:
@@ -742,8 +782,10 @@ def rewrite_selected_indices(
             else:
                 block["consumer_module_indices"] = consumer_ids
         if block.get("usage") is not None:
-            rewritten_usage = rewrite_nested_module_ids(
-                block["usage"], str(artifact_id), "usage"
+            rewritten_usage = (
+                rewrite_historical_usage(block["usage"], str(artifact_id))
+                if catalog.historical
+                else rewrite_nested_module_ids(block["usage"], str(artifact_id), "usage")
             )
             block["usage"] = None if rewritten_usage is unresolved else rewritten_usage
         output_key = resolved_artifact if resolve_names else str(artifact_id)

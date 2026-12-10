@@ -7,6 +7,7 @@ from datetime import datetime
 
 from contextor.core.errors import checkpoint
 from contextor.core.program_log import log_program_event
+from contextor.core.report_identity import bind_compact_artifact_report
 
 from contextor.core.reporting_layer.artifact_usage_report import (
     collect_qualified_artifact_identities,
@@ -98,6 +99,9 @@ def build_artifact_pipeline(
         compact_artifact_data = compact_artifact_report(
             artifact_data,
             index_dict,
+        )
+        compact_artifact_data = bind_compact_artifact_report(
+            compact_artifact_data, registry, modules
         )
         compact_structure_data = compact_structure_report(
             structure_data,
