@@ -802,3 +802,304 @@ zmiany semantycznej lub regresji architektury.
 Nie zatwierdzono jeszcze projektu rozwiązania.
 
 === END MCP-22 ===
+
+=== MCP-23 — describe_canonical_state ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-23-D1 + niezależny odczyt
+contract.py, runtime.py, projection.py
+i dokumentacji przez audytora.
+
+23.01 REFINE — Nazwa i rzeczywisty zakres narzędzia
+Narzędzie opisuje statyczny kontrakt języka
+zapytań, nie aktualny stan kanoniczny.
+Nie odczytuje repozytorium ani LIVE.
+Uwzględnić w dokumentacji i przyszłym
+podziale odpowiedzialności narzędzi.
+
+23.02 UNIFY — Powielone katalogi wersji
+SCHEMA_V1 i SCHEMA_V1_1 zawierają niezależne
+definicje 16 wspólnych pól.
+V1.1 dodaje tylko dwa companion fields.
+LANGUAGE_V1 i LANGUAGE_V1_1 również
+powielają operator/null/limit definitions.
+Ryzyko rozbieżności podczas rozwoju.
+Zachować kompatybilność wersji.
+
+23.03 UNIFY — Niepełna centralizacja kontraktu
+Walidator rzeczywiście korzysta z deklaracji
+roots, fields, types, allowed_operators,
+selectable, nullable oraz wspólnych limitów.
+Jednak request grammar, reguły wartości,
+kolejność walidacji i błędy są definiowane
+niezależnie w runtime.validate_request
+oraz _validate_operator_value.
+Wykorzystać istniejący deklaratywny fundament.
+Nie tworzyć kolejnego konkurującego katalogu.
+
+23.04 FIX — Niezgodne required_request_fields
+Obie wersje deklarują schema_version
+i language_version jako wymagane.
+Walidator pozwala pominąć oba, wybierając 1.0.
+Dokładnie jeden brakujący parametr wersji
+powoduje błąd.
+Deklaracja nie odwzorowuje tej reguły.
+
+23.05 FIX — Niepełna deklaracja parametrów V1.0
+V1.0 nie deklaruje optional_request_fields,
+chociaż walidator akceptuje limit.
+V1.1 deklaruje limit i evidence_limit.
+
+23.06 FIX — Niepoprawne przykłady dokumentacji
+query_canonical_projection.json pokazuje
+select=["module_name","layer"].
+Pole layer nie istnieje w katalogu modules.
+Walidator odrzuca takie zapytanie.
+Powiązać dokumentację z rzeczywistym
+kontraktem i jego testami.
+
+23.07 REFINE — Rozbieżna obsługa wersji
+describe_canonical_state ma dwa niezależne
+domyślne argumenty 1.0.
+Podanie tylko schema_version="1.1"
+tworzy nieobsługiwaną parę 1.1/1.0.
+Query request wymaga obu wersji albo żadnej.
+Ujednolicić czytelność kontraktu.
+Nie usuwać działającej kompatybilności 1.0.
+
+23.08 EXTEND — Niepełna gramatyka zapytań
+Describe nie deklaruje kompletnego formatu
+filter object: field/operator/value.
+Brakuje pełnych reguł typów wartości,
+warunków pomijania value,
+unikalności select oraz in values,
+semantyki pustego select i wszystkich
+warunków poprawności requestu.
+Agent musi korzystać z dodatkowej dokumentacji.
+
+23.09 EXTEND — Brak struktury ImportRef
+Katalog deklaruje array<ImportRef>,
+ale nie definiuje schematu elementu.
+Rzeczywista projekcja zawiera:
+module, level, names, is_from_import,
+is_local, type_only.
+Brakuje dokładnych typów, nullable
+i znaczenia poszczególnych właściwości.
+
+23.10 FIX — Niepełna definicja kind=ambiguous
+Deklaracja mówi o wielu pasujących kategoriach.
+_artifact_kind zwraca ambiguous również
+w przypadku braku jakiejkolwiek kategorii.
+Brak rozróżnienia nieznanego rodzaju
+od rzeczywistej niejednoznaczności.
+
+23.11 REVIEW — Legacy artifact projection
+artifact_records iteruje state.artifacts
+oraz own_symbols i zagnieżdżone consumers.
+Nie pobiera faktów bezpośrednio
+z canonical artifact_consumption.
+Nie ustalono pełnej równoważności danych.
+Powiązać z MCP-09 i wspólną mapą:
+fact -> canonical owner -> projection.
+Pełna kontrola wykonania w MCP-24.
+
+23.12 FIX — Consumer availability i brak danych
+consumer_data_available oznacza obecność
+klucza w consumers_map.
+Nie dowodzi freshness ani completeness.
+Istniejący rekord z brakującym count/list
+może zwrócić 0 i [].
+Rozróżnić potwierdzone zero od niepełnej wiedzy.
+Zweryfikować rzeczywiste ścieżki MCP-24.
+
+23.13 REVIEW — Tożsamość modułów i artefaktów
+module_id pochodzi z Module.module_id,
+z fallback do module_name.
+Nie jest automatycznie potwierdzonym
+identyfikatorem aktywnego registry.
+Brak artifact_id w katalogu artifacts.
+full_name jest wyliczane z module::artifact.
+Ustalić spójność z pozostałymi narzędziami.
+
+23.14 EXTEND — Brak kontraktu freshness
+Katalog pól nie określa wymaganej świeżości
+poszczególnych rodzin faktów.
+Executor sprawdza module_current_truth
+dla dopasowanych rekordów, ale nie jest to
+automatyczny dowód świeżości wszystkich
+rodzin danych użytych do ich budowy.
+Szczegóły execution authority w MCP-24.
+
+23.15 REVIEW — Ograniczony zakres języka
+Dostępne roots:
+modules, artifacts, dependencies.
+Brak projekcji wielu istniejących rodzin:
+call occurrences, symbol references,
+semantic lineage, cycles/cycle semantics,
+name collisions, graph analytics,
+diagnostics i freshness.
+Jest to ograniczenie zakresu języka,
+nie dowód braku faktów w modelu.
+Nie zatwierdzać automatycznego rozszerzenia
+języka na wszystkie rodziny.
+
+23.16 UNIFY — Ograniczenia liczby wyników
+DEFAULT_LIMIT=20, MAX_LIMIT=200,
+DEFAULT_EVIDENCE_LIMIT=3.
+Brak cursor/offset/pagination.
+Nie istnieje gwarantowany mechanizm
+odzyskania dowolnego kompletnego zbioru.
+Oddzielić semantic scope, output budget
+i continuation od arbitralnych item caps.
+Szczegóły wykonania w MCP-24.
+
+23.17 REVIEW — Ograniczenia zasobów zapytania
+MAX_FILTERS=10
+MAX_SELECT_FIELDS=20
+MAX_IN_VALUES=50
+MAX_REQUEST_BYTES=16384.
+Stałe współdzielone z walidatorem.
+Rozróżnić uzasadnione zabezpieczenia
+kosztu wykonania i rozmiaru requestu
+od ograniczeń transmisji wiedzy.
+Nie usuwać zabezpieczeń mechanicznie.
+Brak projektowego hardcode nazw pakietów.
+
+23.18 REVIEW — Mutowalność katalogu kontraktu
+_field przechowuje listy operatorów
+przez referencję.
+Wersje współdzielą część list.
+describe_contract zwraca referencje
+do mutowalnych słowników.
+Lokalna mutacja mogłaby zmienić walidację
+i opis kontraktu.
+Brak dowodu rzeczywistej ścieżki mutacji.
+Klienci MCP otrzymują serializowane kopie.
+
+23.19 REFINE — Redundancja reprezentacji
+Powtórzenia:
+- schema_version / schema.version;
+- language_version / language.version;
+- list operatorów dla wielu pól;
+- filterable wyliczalne z allowed_operators;
+- powtarzalne wartości flag;
+- globalna i per-field lista operatorów.
+Zachować znaczenie nullable/selectable
+oraz potrzebne ograniczenia per field.
+Kompresja ma być bezstratna semantycznie.
+
+23.20 EXTEND — Brak selektywnego discovery
+Nie można pobrać pojedynczego root,
+pola, operatora, limitu lub różnicy wersji.
+Każdy odczyt serializuje pełny kontrakt.
+Powiązać z biblioteką dokumentacji MCP-02.
+Umożliwić uzyskanie brakującej wiedzy
+bez ponownego pobierania całego katalogu.
+
+23.21 FIX — Brak wspólnej ochrony outputu
+Endpoint nie posiada własnego guard.
+Brak repo_path powoduje pominięcie
+repozytoryjnej ścieżki global diagnostics,
+a wraz z nią ochrony rozmiaru.
+Obecny kontrakt mieści się poniżej 15 KiB.
+Wzrost katalogu może przekroczyć budżet.
+Powiązać ze wspólnym mechanizmem
+selekcji, budżetu i paginacji.
+
+23.22 EXTEND — LLM fallback completeness
+Błąd unsupported_version_pair jest
+deterministyczny, ustrukturyzowany
+i zawiera obsługiwane pary.
+Zachować ten mechanizm.
+Pełny kontrakt nie opisuje jednak
+wszystkich błędów walidacji zapytań
+i warunków ich naprawy.
+Powiązać z LLM_FALLBACK_INTEGRITY.
+
+23.23 EXTEND — Profiler
+Rozdzielić:
+- jednorazową inicjalizację katalogów;
+- wybór wersji i walidację;
+- serializację kontraktu;
+- dispatch/wrapper;
+- output size check;
+- transport.
+Brak lokalnych pomiarów tych faz.
+Nie utożsamiać czasu importu z czasem
+kolejnych wywołań.
+Uwzględnić overhead profilera.
+
+RUNTIME EVIDENCE:
+7 odpowiedzi read-only.
+Wszystkie rozmiary UTF-8 i różnice wersji
+zweryfikowane programowo przez audytora.
+
+Default: 8941 B / 391 ms.
+V1.0 explicit: 8941 B / 295 ms.
+Default i explicit V1.0 są byte-identical.
+V1.1: 9752 B / 295 ms.
+V1.1 implicit language: 435 B / 331 ms.
+Cross-pair: 435 B / 283 ms.
+Unsupported: 435 B / 294 ms.
+Empty: 435 B / 312 ms.
+
+Cztery odpowiedzi błędów byte-identical.
+V1.0: 16 pól.
+V1.1: 18 pól.
+Obie wersje: 3 roots, 17 operatorów.
+
+V1.1 dodaje:
+modules.imports_truncated,
+artifacts.consumers_truncated,
+optional_request_fields=[limit,evidence_limit],
+limits.default_evidence_limit=3.
+
+Brak zmian wcześniejszych definicji pól
+i operatorów w porównanych katalogach.
+Czasy klienta nie są pomiarami atomowymi
+ani benchmarkiem.
+
+HANDOFF MCP-24:
+Dodatkowe ustalenie audytora z runtime.py:
+Przy evidence_limit=None executor ustawia
+consumers_truncated=False bez porównania
+długości raw_consumers z consumer_count.
+Sprawdzić możliwość odziedziczonego
+obcięcia legacy consumers.
+Nie uznawać runtime witness za potwierdzony.
+
+Sprawdzić także:
+- materializację wszystkich rekordów
+  przed filtrami, select i limit;
+- freshness tylko dopasowanych rekordów;
+- family-level freshness i resync_required;
+- błędy nieprawidłowych typów wersji;
+- spójność filtrów count_* z consumer_count;
+- brak dependency_graph a pusty wynik;
+- provenance rzeczywistego query wykonania.
+
+Nie powtarzać discovery katalogu MCP-23.
+
+UNKNOWN:
+Nie wykonano query_canonical_projection.
+Brak dowodu mutacji katalogów.
+Niepotwierdzona pełna równoważność
+legacy consumer projection.
+Nie zmierzono kosztu inicjalizacji katalogów.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR CONCLUSION:
+Istniejący deklaratywny katalog pól
+jest wartościowym fundamentem.
+Walidator rzeczywiście wykorzystuje
+znaczną część jego definicji.
+
+Problemy dotyczą rozproszonego kontraktu,
+powielonych wersji, kompletności opisu,
+tożsamości źródeł faktów, arbitralnych limitów
+i braku selektywnego discovery.
+
+Nie zatwierdzono jeszcze projektu
+konsolidacji ani rozszerzenia DSL.
+
+=== END MCP-23 ===
