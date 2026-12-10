@@ -37,9 +37,9 @@ def _assert_complete_identity(repo):
 
 @pytest.mark.parametrize("entry_point", ["project", "layer", "single_file"])
 def test_every_first_analysis_mode_persists_repo_identity_before_pipeline(
-    tmp_path, monkeypatch, entry_point
+    isolated_dirs, monkeypatch, entry_point
 ):
-    repo = tmp_path / "repo"
+    repo = isolated_dirs / "repo"
     layer = repo / "pkg"
     layer.mkdir(parents=True)
     target = layer / "module.py"
