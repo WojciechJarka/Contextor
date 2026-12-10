@@ -1,37 +1,38 @@
-# R01-I2-I1A-R1 — test storage isolation
+# R01-I2-I1B — BLOCKED_SEMANTIC_INTEGRITY
 
-## TEST_ISOLATION
+## FULL_WRITER_MIGRATION
 
-DIRECT_EVIDENCE: `test_every_first_analysis_mode_persists_repo_identity_before_pipeline` używa teraz fixture `isolated_dirs` i tworzy repo w jej katalogu. Pozostała część testu nie została zmieniona. Fixture ustawia oddzielne `CONTEXTOR_CACHE_DIR`, `CONTEXTOR_STATE_DIR`, `CONTEXTOR_OUTPUT_DIR` i `CONTEXTOR_REGISTRY_DIR` (`tests/conftest.py`). Nie zmieniono produkcji, uprawnień Windows ani `full_analysis_lease`.
+UNKNOWN / BLOCKED: proponowana migracja została wycofana po celowanej weryfikacji. Nie pozostawiono zmiany produkcyjnej. `write_global_reports` pozostał przy dotychczasowym kontrakcie.
+
+## LAYER_WRITER_MIGRATION
+
+DIRECT_EVIDENCE: żądany `automatic_layer|layer/<64-znakowy SHA-256>/snapshots/<32-znakowy run_id>/summary.json.tmp` na Windows przekracza limit ścieżki w rzeczywistym zapisie przez `save_json → atomic_write`. Błędy powtarzały się w pięciu testach writerów layer i w teście produkcyjnej analizy layer. `atomic_write` po `mkdir` nie mógł otworzyć `.tmp` (`FileNotFoundError`), a w teście automatic high-risk samo `mkdir` zwróciło `WinError 206: The filename or extension is too long`. To jest rzeczywisty kontrprzykład dla proponowanego layoutu w środowisku testowym, nie hipoteza o registry ani o uprawnieniach. Skracanie fixture path tylko ukryłoby problem produkcyjny.
+
+## AUTOMATIC_LAYER_BINDING
+
+BLOCKED: proponowane wiązanie v4 w transakcji zostało wycofane razem z migracją writerów. Test automatic high-risk nie dotarł do admission, ponieważ utworzenie katalogu snapshot zakończyło się `WinError 206`.
+
+## REPOSITORY_DIFF_ISOLATION
+
+CONTRACT_PROVED częściowo: testy, które nie trafiały w długą ścieżkę layer, przeszły. Nie certyfikuję migracji, ponieważ pełny wymagany zestaw nie przeszedł.
+
+## SCOPE_WRITE_ISOLATION
+
+BLOCKED: proponowana przestrzeń layer nie jest zapisywalna dla typowej długości katalogu `isolated_dirs` na tym Windows. Potrzebna jest decyzja audytora o kontrakcie ścieżek Windows i granicach długości; ten etap nie projektuje rozwiązania.
+
+## SNAPSHOT_IDENTITY
+
+BLOCKED: 32-znakowy run ID nie został zakwestionowany jako identyfikator, lecz jego połączenie z 64-znakowym digestem scope i pozostałymi komponentami ścieżki nie przeszło rzeczywistego zapisu. Nie zmieniano `paths.py`.
 
 ## TEST_RESULTS
 
-Projektowy CPython 3.15.2: `.venv/Scripts/python.exe -m pytest tests/test_report_paths.py tests/test_paths_and_cache.py tests/test_repository_identity_initialization.py -q` → 51 passed in 6.42 s. Poprzednie dwa `PermissionError` w tym zestawie nie wystąpiły po izolacji fixture. Nie uruchomiono pełnego suite ani produkcyjnego FULL.
+Wymagany CPython 3.15.2: 90 passed, 8 failed w `tests/test_io_manager.py tests/test_pipeline.py tests/test_repository_identity_initialization.py tests/test_report_identity.py tests/test_report_paths.py -q`. Siedem failures dotyczyło długości ścieżki snapshot layer / automatic layer (`FileNotFoundError` przy `.tmp` albo `WinError 206` przy `mkdir`). Ósmy: istniejący `test_layer_report_writers_receive_datestamp` w `tests/test_pipeline.py` oczekuje `forwarded["datestamp"]` dla obu writerów; proponowany kontrakt usuwa ten argument, a prompt nie obejmował aktualizacji tego testu. To niezależny SOURCE_DRIFT kontraktu testowego. Po wycofaniu zmian produkcyjnych i testowych w statusie pozostaje tylko `walkthrough.md`. Nie uruchomiono produkcyjnego FULL ani restartu.
 
 ## EXACT_DIFFS
 
-FILES_CHANGED:
-- tests/test_repository_identity_initialization.py
+FILES_CHANGED=NONE
+ACTUAL_DIFF=DIFFS=NONE
 
-Pozostałe modyfikacje robocze z wcześniejszych etapów (`contextor/core/paths.py`, `tests/test_report_paths.py`, `refaktoryzacja MCP.md`) nie zostały zmienione w R1.
+## REMAINING_LIMITATIONS
 
-FULL_DIFF:
-
-```diff
-diff --git a/tests/test_repository_identity_initialization.py b/tests/test_repository_identity_initialization.py
-index 35ddb06..590410f 100644
---- a/tests/test_repository_identity_initialization.py
-+++ b/tests/test_repository_identity_initialization.py
-@@ -37,9 +37,9 @@ def _assert_complete_identity(repo):
- 
- @pytest.mark.parametrize("entry_point", ["project", "layer", "single_file"])
- def test_every_first_analysis_mode_persists_repo_identity_before_pipeline(
--    tmp_path, monkeypatch, entry_point
-+    isolated_dirs, monkeypatch, entry_point
- ):
--    repo = tmp_path / "repo"
-+    repo = isolated_dirs / "repo"
-     layer = repo / "pkg"
-     layer.mkdir(parents=True)
-     target = layer / "module.py"
-```
+R01-I2-I1A pozostaje w HEAD. I1B nie zostało wdrożone. Wymagane są poprawione instrukcje uwzględniające limit ścieżek Windows oraz istniejący test kontraktowy `test_layer_report_writers_receive_datestamp`; bez tego obowiązuje `BLOCKED_SEMANTIC_INTEGRITY` zgodnie z AGENTS.md pkt 15. Nie wykonano stagingu, commitu ani push.
