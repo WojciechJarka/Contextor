@@ -2809,30 +2809,35 @@ def test_mcp_analysis_worker_forwards_per_run_excludes(tmp_path, monkeypatch):
 
 
 def test_single_file_report_is_written_end_to_end(sample_repo, isolated_dirs):
+    from contextor.core.paths import current_report_dir, report_io_path, report_scope_dir
+
     target = sample_repo / "core" / "alpha.py"
-
     output = Path(ContextorFacade.analyze_single_file(str(target), str(sample_repo)))
-
-    assert output.is_file()
-    assert output.name == "single_core.alpha.json"
-    assert output.with_name("single_core.alpha_graph_analytics.json").is_file()
-    assert output.with_name("single_core.alpha_llm_context.md").is_file()
-    report = json.loads(output.read_text(encoding="utf-8"))
+    current = current_report_dir(sample_repo, "single_file", target)
+    assert output == current / "single.json"
+    io_output = report_io_path(output)
+    assert io_output.is_file()
+    assert output.name == "single.json"
+    assert io_output.with_name("graph_analytics.json").is_file()
+    markdown = io_output.with_name("llm_context.md")
+    assert markdown.is_file()
+    assert "Refer to `single.json`" in markdown.read_text(encoding="utf-8")
+    report = json.loads(io_output.read_text(encoding="utf-8"))
     assert Path(report["file"]).resolve() == target.resolve()
     assert report["module_id"]
     assert report["module_name"] == "core.alpha"
     assert report["generated_at"]
     snapshots = [
         path
-        for path in output.parent.glob(f"{sample_repo.name}_*")
+        for path in report_io_path(report_scope_dir(sample_repo, "single_file", target) / "snapshots").iterdir()
         if path.is_dir()
     ]
     assert len(snapshots) == 1
-    assert (snapshots[0] / output.name).is_file()
-    assert (
-        snapshots[0] / "single_core.alpha_graph_analytics.json"
-    ).is_file()
-    assert (snapshots[0] / "single_core.alpha_llm_context.md").is_file()
+    snapshot = snapshots[0]
+    assert {path.name for path in snapshot.iterdir()} == {"single.json", "graph_analytics.json", "llm_context.md"}
+    assert json.loads((snapshot / "single.json").read_text(encoding="utf-8")) == report
+    assert json.loads((snapshot / "graph_analytics.json").read_text(encoding="utf-8")) == json.loads(io_output.with_name("graph_analytics.json").read_text(encoding="utf-8"))
+    assert "Refer to `single.json`" in (snapshot / "llm_context.md").read_text(encoding="utf-8")
 
 
 def test_semantic_artifact_diff_reports_signature_changes():

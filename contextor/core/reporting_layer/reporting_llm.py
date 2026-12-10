@@ -51,7 +51,7 @@ def _format_git_context(git_ctx: dict) -> str:
     )
 
 
-def generate_llm_markdown(single_file_report: dict, output_path: str):
+def generate_llm_markdown(single_file_report: dict, output_path: str, *, json_filename: str | None = None):
     """
     Transforms the JSON single file report into a Markdown context bundle.
     """
@@ -65,7 +65,11 @@ def generate_llm_markdown(single_file_report: dict, output_path: str):
     entry_chains = llm_summary.get("entry_chains", [])
     git_ctx = llm_summary.get("git_context", {})
 
-    json_name = Path(output_path).name.replace("_llm_context.md", ".json")
+    json_name = (
+        json_filename
+        if json_filename is not None
+        else Path(output_path).name.replace("_llm_context.md", ".json")
+    )
 
     content = f"""# Module Context Bundle: `{module_name}`
 Generated: {datetime.now().isoformat()}

@@ -14,6 +14,7 @@ from contextor.core.reporting_engine.canonical_artifacts import (
     canonical_artifact_report,
 )
 from contextor.core.api.facade import ContextorFacade
+from contextor.core.paths import current_report_dir, report_io_path
 
 
 def test_canonical_artifact_report_preserves_consumers_and_usage():
@@ -61,7 +62,7 @@ def test_single_file_reuses_snapshot_without_global_reanalysis(
 
     output = ContextorFacade.analyze_single_file(str(target), str(sample_repo))
 
-    assert output.endswith("single_core.alpha.json")
+    assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
 
 
 @pytest.mark.parametrize("cancel_before_commit", [True, False])
@@ -128,7 +129,7 @@ def test_single_file_state_only__cancellation_respects_commit_boundary(
             progress_callback=progress_callback,
         )
         assert len(writes) == 2
-        report = json.loads(Path(output).read_text(encoding="utf-8"))
+        report = json.loads(report_io_path(output).read_text(encoding="utf-8"))
         assert report["module_name"] == "core.alpha"
         assert report["module_id"]
 
@@ -213,7 +214,7 @@ def test_single_file_fallback__cancellation_respects_commit_boundary(
             progress_callback=progress_callback,
         )
         assert len(writes) == 2
-        report = json.loads(Path(output).read_text(encoding="utf-8"))
+        report = json.loads(report_io_path(output).read_text(encoding="utf-8"))
         assert report["module_name"] == "core.alpha"
         assert report["module_id"]
 
@@ -248,7 +249,7 @@ def test_single_file_changed_target_falls_back_to_incremental_engine(
 
     output = ContextorFacade.analyze_single_file(str(target), str(sample_repo))
 
-    assert output.endswith("single_core.alpha.json")
+    assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
     assert calls == 1
 
 
@@ -281,7 +282,7 @@ def test_single_file_reports_accepted_recovery_without_changing_string_return(
     )
 
     assert isinstance(output, str)
-    assert output.endswith("single_core.alpha.json")
+    assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
     assert published == [True]
     assert publication == {
         "status": "recovery_required", "revision": 17,
@@ -351,7 +352,7 @@ def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
             str(target), str(sample_repo), publication_result=publication,
             progress_callback=progress_callback,
         )
-        assert output.endswith("single_core.alpha.json")
+        assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
         assert observed == ["publish", "lease_held"]
         assert publication["status"] == "success", publication
         assert publication["revision"] == initial_revision + 1
@@ -359,7 +360,7 @@ def test_scoped_single_file_publishes_to_real_live_server_under_writer_lease(
             assert cancelled_callbacks
         else:
             assert not cancelled_callbacks
-        assert Path(output).is_file()
+        assert report_io_path(output).is_file()
     finally:
         client.request("shutdown")
         server_thread.join(timeout=5)
@@ -445,7 +446,7 @@ def test_scoped_single_file_reports_already_installed_ack_under_writer_lease(
         publication_result=publication,
     )
 
-    assert output.endswith("single_core.alpha.json")
+    assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
     assert observed == [
         {
             "origin": "scoped_analysis",
@@ -501,7 +502,7 @@ def test_single_file_resync_state_rejects_state_only_path(
 
     output = ContextorFacade.analyze_single_file(str(target), str(sample_repo))
 
-    assert output.endswith("single_core.alpha.json")
+    assert Path(output) == current_report_dir(sample_repo, "single_file", target) / "single.json"
     assert hydrate_calls == 1
 
 
@@ -523,4 +524,4 @@ def test_layer_reuses_snapshot_without_global_reanalysis(
         str(sample_repo), str(sample_repo / "core")
     )
 
-    assert pattern.endswith(f"{sample_repo.name}_core_*.json")
+    assert Path(pattern) == current_report_dir(sample_repo, "layer", sample_repo / "core") / "*.json"

@@ -19,7 +19,7 @@ from contextor.core.graph.graph import build_graph
 from contextor.core.graph.incremental import get_cached_graph
 from contextor.core.graph.metrics import compute_graph_metrics
 from contextor.core.hotspots import detect_hotspots
-from contextor.core.paths import DEFAULT_IGNORED_DIRS, current_report_dir, new_report_run_id, output_dir, repo_key, state_dir
+from contextor.core.paths import DEFAULT_IGNORED_DIRS, current_report_dir, new_report_run_id, report_io_path, repo_key, snapshot_report_dir, state_dir
 from contextor.core.reference.engine import reset_caches
 from contextor.core.reference.index import assemble_reference_index_or_fallback
 from contextor.core.runtime_trace import trace_event
@@ -2353,8 +2353,7 @@ class ContextorFacade:
         if log:
             log("Creating report for file...")
 
-        from datetime import datetime
-        datestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_id = new_report_run_id()
 
         from contextor.core.reporting_engine.dictionary import IndexDictionary
 
@@ -2363,15 +2362,13 @@ class ContextorFacade:
             index_dict = IndexDictionary(registry)
             report = generate_single_file_report(ctx, len(modules), index_dict=index_dict)
 
-        # Named after the module path, not the bare stem: two files called
-        # 'engine.py' in different packages used to overwrite each other.
-        try:
-            relative = file.resolve().relative_to(Path(repo_root).resolve())
-            slug = ".".join(relative.with_suffix("").parts)
-        except ValueError:
-            slug = file.stem
-
-        output = str(output_dir() / f"single_{slug}.json")
+        current_dir = current_report_dir(root_resolved, "single_file", file)
+        snapshot_dir = snapshot_report_dir(root_resolved, run_id, "single_file", file)
+        current_io_dir = report_io_path(current_dir)
+        snapshot_io_dir = report_io_path(snapshot_dir)
+        output = str(current_dir / "single.json")
+        current_json = current_io_dir / "single.json"
+        snapshot_json = snapshot_io_dir / current_json.name
         from contextor.core.reporting_engine.dictionary import compact_recursively
         progress.begin("Writing JSON report snapshots")
         compact_report = compact_recursively(
@@ -2382,9 +2379,7 @@ class ContextorFacade:
         )
         compact_report["module_name"] = report["module_name"]
         progress.enter_non_cancellable_phase()
-        save_single_file_report(compact_report, output)
-        snapshot_dir = output_dir() / f"{Path(repo_root).resolve().name}_{datestamp}"
-        snapshot_json = snapshot_dir / f"single_{slug}.json"
+        save_single_file_report(compact_report, str(current_json))
         save_single_file_report(compact_report, str(snapshot_json))
 
 
@@ -2435,13 +2430,13 @@ class ContextorFacade:
                 scope_modules=scope_mods,
                 progress_callback=progress.items,
             )
-            ga_output = str(output_dir() / f"single_{slug}_graph_analytics.json")
+            ga_output = str(current_io_dir / "graph_analytics.json")
             import json as _json
             with open(ga_output, "w", encoding="utf-8") as f_ga:
                 _json.dump(ga_data, f_ga, indent=2, ensure_ascii=False)
-            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            snapshot_io_dir.mkdir(parents=True, exist_ok=True)
             with open(
-                snapshot_dir / f"single_{slug}_graph_analytics.json",
+                snapshot_io_dir / "graph_analytics.json",
                 "w",
                 encoding="utf-8",
             ) as f_ga:
@@ -2451,11 +2446,11 @@ class ContextorFacade:
                 log(f"[WARNING] graph_analytics skipped for single file: {_ga_err}")
 
         progress.begin("Writing Markdown context")
-        md_output = str(output_dir() / f"single_{slug}_llm_context.md")
-        generate_llm_markdown(report, md_output)
+        generate_llm_markdown(report, str(current_io_dir / "llm_context.md"), json_filename=current_json.name)
         generate_llm_markdown(
             report,
-            str(snapshot_dir / f"single_{slug}_llm_context.md"),
+            str(snapshot_io_dir / "llm_context.md"),
+            json_filename=snapshot_json.name,
         )
 
         progress.begin("Finalizing single-file analysis")
