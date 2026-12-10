@@ -239,6 +239,29 @@ def snapshot_report_dir(
     )
 
 
+def report_io_path(path: str | Path) -> Path:
+    """Adapt a report path to the host filesystem API."""
+    candidate = Path(path)
+
+    if os.name != "nt":
+        return candidate
+
+    raw = str(candidate)
+
+    if raw.startswith(("\\\\?\\", "\\\\.\\")):
+        return candidate
+
+    if not candidate.is_absolute():
+        raw = os.path.abspath(raw)
+
+    raw = os.path.normpath(raw)
+
+    if raw.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + raw[2:])
+
+    return Path("\\\\?\\" + raw)
+
+
 def resolve_report_path(path: str | Path) -> Path:
     """
     Anchors a report path to the output directory.

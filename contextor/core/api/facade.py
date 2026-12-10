@@ -19,7 +19,7 @@ from contextor.core.graph.graph import build_graph
 from contextor.core.graph.incremental import get_cached_graph
 from contextor.core.graph.metrics import compute_graph_metrics
 from contextor.core.hotspots import detect_hotspots
-from contextor.core.paths import DEFAULT_IGNORED_DIRS, output_dir, repo_key, state_dir
+from contextor.core.paths import DEFAULT_IGNORED_DIRS, current_report_dir, new_report_run_id, output_dir, repo_key, state_dir
 from contextor.core.reference.engine import reset_caches
 from contextor.core.reference.index import assemble_reference_index_or_fallback
 from contextor.core.runtime_trace import trace_event
@@ -2088,16 +2088,18 @@ class ContextorFacade:
             datestamp=datestamp,
             progress_callback=progress.items,
         )
+        run_id = new_report_run_id()
+
         write_layer_reports(
-            repo_name=repo_name,
+            repo_path=root_resolved,
+            layer_path=layer_resolved,
             layer_name=layer_name,
             layer_reports=layer_sliced_reports,
-            datestamp=datestamp,
+            run_id=run_id,
             log=log,
         )
 
-        # Absolute, so what the GUI shows the user is a path that exists.
-        pattern = str(output_dir() / f"{repo_name}_{layer_name}_*.json")
+        pattern = str(current_report_dir(root_resolved, "layer", layer_resolved) / "*.json")
 
         progress.begin("Finalizing layer analysis")
         progress.finish()

@@ -10,6 +10,8 @@ import pytest
 
 from contextor.core.api import facade
 from contextor.core.api.facade import ContextorFacade
+from contextor.core.paths import current_report_dir, new_report_run_id, report_io_path, report_scope_dir, snapshot_report_dir
+from contextor.core.repository_identity import ensure_repository_identity
 from contextor.core.graph.cycles import detect_cycles
 from contextor.core.graph.graph import build_graph
 from contextor.core import reporting_engine
@@ -94,7 +96,7 @@ def test_constant_collision_is_detected(sample_repo, isolated_dirs):
     assert any("'MAX_ITEMS'" in c.message for c in collisions)
 
 
-def test_global_pipeline_forwards_datestamp_to_report_writer():
+def test_global_pipeline_forwards_run_identity_to_report_writer():
     pipeline_path = (
         Path(__file__).parents[1]
         / "contextor"
@@ -118,35 +120,60 @@ def test_global_pipeline_forwards_datestamp_to_report_writer():
     )
 
     forwarded = {keyword.arg: keyword.value for keyword in write_call.keywords}
-    assert isinstance(forwarded["datestamp"], ast.Name)
-    assert forwarded["datestamp"].id == "datestamp"
+    assert isinstance(forwarded["run_id"], ast.Name)
+    assert forwarded["run_id"].id == "run_id"
+    assert isinstance(forwarded["repo_path"], ast.Name)
+    assert forwarded["repo_path"].id == "root_path"
 
 
-def test_first_global_run_writes_canonical_and_timestamped_snapshot(
+def test_first_global_run_writes_current_and_identified_snapshot(
     sample_repo, isolated_dirs, monkeypatch
 ):
     monkeypatch.setenv("CONTEXTOR_DISABLE_PROCESS_POOL", "1")
 
     ContextorFacade.analyze_project(str(sample_repo))
 
-    output = isolated_dirs / "output"
-    repo_name = sample_repo.name
-    assert (output / f"{repo_name}_summary.json").is_file()
-    snapshots = [
-        path
-        for path in output.glob(f"{repo_name}_*")
-        if path.is_dir()
-    ]
+    current = report_io_path(current_report_dir(sample_repo))
+    snapshots = [path for path in report_io_path(report_scope_dir(sample_repo) / "snapshots").iterdir() if path.is_dir()]
     assert len(snapshots) == 1
-    assert (snapshots[0] / f"{repo_name}_summary.json").is_file()
-    assert (snapshots[0] / f"{repo_name}_summary.md").is_file()
+    assert (current / "summary.json").is_file()
+    assert (snapshots[0] / "summary.json").is_file()
+    assert (snapshots[0] / "summary.md").is_file()
     from contextor.core.report_identity import read_bound_report
-    current_compact, _ = read_bound_report(output / f"{repo_name}_artifacts_compact.json", sample_repo)
-    snapshot_compact, _ = read_bound_report(snapshots[0] / f"{repo_name}_artifacts_compact.json", sample_repo)
+    current_compact, _ = read_bound_report(current / "artifacts_compact.json", sample_repo)
+    snapshot_compact, _ = read_bound_report(snapshots[0] / "artifacts_compact.json", sample_repo)
     assert current_compact == snapshot_compact
     assert current_compact["_format_version"] == "4"
     assert current_compact["report_identity"]["report_id"]
     assert current_compact["report_digest"]
+
+
+def test_automatic_high_risk_layer_has_bound_reports(isolated_dirs, monkeypatch):
+    from contextor.core.report_identity import read_bound_report
+
+    monkeypatch.setenv("CONTEXTOR_DISABLE_PROCESS_POOL", "1")
+    root = isolated_dirs / "repo"
+    layer = root / "dense"
+    layer.mkdir(parents=True)
+    (layer / "__init__.py").write_text("", encoding="utf-8")
+    (layer / "a.py").write_text("from dense.b import value\ndef run():\n    return value()\n", encoding="utf-8")
+    (layer / "b.py").write_text("def value():\n    return 1\n", encoding="utf-8")
+    for number in range(12):
+        (root / f"isolated_{number}.py").write_text(f"value_{number} = {number}\n", encoding="utf-8")
+    ContextorFacade.analyze_project(str(root))
+    full_snapshots = list(report_io_path(report_scope_dir(root) / "snapshots").iterdir())
+    assert len(full_snapshots) == 1
+    run_id = full_snapshots[0].name
+    current = report_io_path(current_report_dir(root, "automatic_layer", layer))
+    snapshot = report_io_path(snapshot_report_dir(root, run_id, "automatic_layer", layer))
+    summary = json.loads((current / "summary.json").read_text(encoding="utf-8"))
+    assert summary["computation_mode"] == "full"
+    current_report, _ = read_bound_report(current / "artifacts_compact.json", root)
+    snapshot_report, _ = read_bound_report(snapshot / "artifacts_compact.json", root)
+    assert current_report == snapshot_report
+    assert current_report["_format_version"] == "4"
+    assert current_report["artifacts"]
+    assert not report_io_path(current_report_dir(root, "layer", layer)).exists()
 
 
 def test_per_analysis_excludes_merge_with_gui_state_without_persisting(
@@ -183,7 +210,7 @@ def test_per_analysis_excludes_reject_paths_outside_repository(
         facade._analysis_filters(str(repo), [str(tmp_path / "other")])
 
 
-def test_layer_report_writers_receive_datestamp():
+def test_layer_report_writers_receive_scope_and_run_identity():
     root = Path(__file__).parents[1]
     targets = {
         root / "contextor" / "core" / "api" / "facade.py": "_analyze_layer_uncoordinated",
@@ -210,8 +237,30 @@ def test_layer_report_writers_receive_datestamp():
         assert calls
         for call in calls:
             forwarded = {keyword.arg: keyword.value for keyword in call.keywords}
-            assert isinstance(forwarded["datestamp"], ast.Name)
-            assert forwarded["datestamp"].id == "datestamp"
+            assert isinstance(forwarded["run_id"], ast.Name)
+            assert forwarded["run_id"].id == "run_id"
+            assert "datestamp" not in forwarded
+            assert "layer_output_dir" not in forwarded
+            assert isinstance(forwarded["repo_path"], ast.Name)
+            if function_name == "_analyze_layer_uncoordinated":
+                assert forwarded["repo_path"].id == "root_resolved"
+                assert isinstance(forwarded["layer_path"], ast.Name)
+                assert forwarded["layer_path"].id == "layer_resolved"
+            else:
+                assert forwarded["repo_path"].id == "root_path"
+                target = forwarded["layer_path"]
+                assert isinstance(target, ast.BinOp)
+                assert isinstance(target.op, ast.Div)
+                assert isinstance(target.left, ast.Call)
+                assert isinstance(target.left.func, ast.Name)
+                assert target.left.func.id == "Path"
+                assert len(target.left.args) == 1
+                assert isinstance(target.left.args[0], ast.Name)
+                assert target.left.args[0].id == "root_path"
+                assert isinstance(target.right, ast.Name)
+                assert target.right.id == "layer"
+                assert isinstance(forwarded["automatic"], ast.Constant)
+                assert forwarded["automatic"].value is True
 
     facade_tree = ast.parse(
         (root / "contextor" / "core" / "api" / "facade.py").read_text(encoding="utf-8")
@@ -406,22 +455,12 @@ def test_artifact_pipeline_builds_all_views_from_one_full_report(monkeypatch):
 
 
 def test_consecutive_global_writes_diff_same_commit_worktree_states(
-    tmp_path, monkeypatch
+    isolated_dirs
 ):
-    output = tmp_path / "output"
-
-    def report_path(value):
-        relative = Path(value)
-        return tmp_path / relative
-
-    def save(payload, path, **_kwargs):
-        target = report_path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(payload), encoding="utf-8")
-
-    monkeypatch.setattr(io_manager, "resolve_report_path", report_path)
-    monkeypatch.setattr(io_manager, "save_json", save)
-    monkeypatch.setattr(io_manager, "_save_markdown", lambda *_args: None)
+    root = isolated_dirs / "repo"
+    root.mkdir()
+    ensure_repository_identity(root)
+    output = report_io_path(current_report_dir(root))
     first = {
         "summary": {
             "report_header": {"commit_sha": "same"},
@@ -437,10 +476,10 @@ def test_consecutive_global_writes_diff_same_commit_worktree_states(
         }
     }
 
-    io_manager.write_global_reports(first, "repo")
-    io_manager.write_global_reports(second, "repo")
+    io_manager.write_global_reports(first, root, run_id=new_report_run_id())
+    io_manager.write_global_reports(second, root, run_id=new_report_run_id())
 
-    diff = json.loads((output / "repo_report_diff.json").read_text())
+    diff = json.loads((output / "report_diff.json").read_text(encoding="utf-8"))
     assert diff["classification"] == "IMPROVED"
     assert diff["comparison_basis"] == "consecutive_canonical_runs"
     assert diff["baseline"]["commit_sha"] == "same"

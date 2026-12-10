@@ -336,3 +336,28 @@ def test_valid_json_values_and_nonfinite_producer(tmp_path):
         with registry.transaction():
             with pytest.raises(ReportIdentityError, match="non_finite_json_number"):
                 bind_compact_artifact_report(raw, registry, {"pkg": SimpleNamespace(path="pkg.py")})
+
+
+def test_bound_report_roundtrip_over_long_path(tmp_path):
+    import shutil
+    from contextor.core.paths import report_io_path
+
+    root = tmp_path / "repo"
+    report, _, _, _, _ = bound_report(root)
+    base = tmp_path / "long_report_output"
+    logical_dir = base / ("a" * 100) / ("b" * 100) / ("c" * 100)
+    current = logical_dir / "current.json"
+    snapshot = logical_dir / "snapshot.json"
+    assert len(str(current)) > 260
+    assert len(str(snapshot)) > 260
+    try:
+        save_compact_artifact_report(report, str(report_io_path(current)))
+        save_json(report, str(report_io_path(snapshot)))
+        loaded_current, current_catalog = read_bound_report(current, root)
+        loaded_snapshot, snapshot_catalog = read_bound_report(snapshot, root)
+        assert loaded_current == loaded_snapshot == report
+        assert current_catalog == snapshot_catalog
+    finally:
+        io_base = report_io_path(base)
+        if io_base.exists():
+            shutil.rmtree(io_base)

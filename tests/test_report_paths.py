@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,11 +7,13 @@ import pytest
 
 from contextor.core import repository_identity
 from contextor.core.paths import (
+    atomic_write,
     current_report_dir,
     new_report_run_id,
     output_dir,
     report_scope_dir,
     repository_output_dir,
+    report_io_path,
     snapshot_report_dir,
 )
 from contextor.core.repository_identity import (
@@ -179,3 +182,42 @@ def test_explicit_output_base_and_default_override(isolated_dirs, monkeypatch):
     assert repository_output_dir(root, base=explicit_base) == explicit_base / "repositories" / namespace
     assert not default_base.exists()
     assert not explicit_base.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path syntax")
+@pytest.mark.parametrize("original,expected", [
+    ("C:\\reports\\summary.json", "\\\\?\\C:\\reports\\summary.json"),
+    ("\\\\server\\share\\reports\\summary.json", "\\\\?\\UNC\\server\\share\\reports\\summary.json"),
+    ("\\\\?\\C:\\reports\\summary.json", "\\\\?\\C:\\reports\\summary.json"),
+    ("\\\\?\\UNC\\server\\share\\summary.json", "\\\\?\\UNC\\server\\share\\summary.json"),
+    ("C:\\reports\\nested\\..\\summary.json", "\\\\?\\C:\\reports\\summary.json"),
+])
+def test_windows_report_io_path(original, expected):
+    adapted = report_io_path(original)
+    assert str(adapted) == expected
+    assert report_io_path(adapted) == adapted
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Non-Windows path syntax")
+def test_non_windows_report_io_path(tmp_path):
+    target = tmp_path / "summary.json"
+    assert report_io_path(target) == target
+
+
+def test_report_io_path_supports_real_long_atomic_write(tmp_path):
+    import shutil
+    base = tmp_path / "long_report_io"
+    logical = base / ("a" * 100) / ("b" * 100) / ("c" * 100) / "summary.json"
+    assert len(str(logical)) > 260
+    target = report_io_path(logical)
+    try:
+        atomic_write(target, b'{"value":1}')
+        assert target.is_file()
+        assert target.read_bytes() == b'{"value":1}'
+        atomic_write(target, b'{"value":2}')
+        assert target.read_bytes() == b'{"value":2}'
+        assert not target.with_name(target.name + ".tmp").exists()
+    finally:
+        io_base = report_io_path(base)
+        if io_base.exists():
+            shutil.rmtree(io_base)

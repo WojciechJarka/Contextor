@@ -26,6 +26,8 @@ from pathlib import Path
 from contextor.core.errors import AnalysisCancelled, checkpoint
 from contextor.core.program_log import log_program_event
 from contextor.core.runtime_trace import trace_event
+from contextor.core.paths import new_report_run_id
+from contextor.core.report_identity import bind_compact_artifact_report
 
 # ==========================================================
 # GLOBAL PIPELINE
@@ -92,6 +94,7 @@ def execute_global_pipeline(
         )
         return elapsed_ms
 
+    run_id = new_report_run_id()
     component_started = time.monotonic()
     log_program_event(
         "REPORT", "global pipeline start", repo=repo_name, modules=len(modules)
@@ -360,31 +363,26 @@ def execute_global_pipeline(
                 continue
 
             try:
-                layer_sliced = (
-                    slice_report_for_layer(
-                        layer_path=str(
-                            layer_path
-                        ),
+                with index_dict.registry.transaction():
+                    layer_sliced = slice_report_for_layer(
+                        layer_path=str(layer_path),
                         root_path=root_path,
                         global_metrics=metrics,
                         global_structure=structure_data,
                         global_summary=summary_data,
                         global_artifacts=artifact_data,
-                        global_compact_artifacts=(
-                            compact_artifact_data
-                        ),
+                        global_compact_artifacts=compact_artifact_data,
                         global_hotspots=hotspots,
                         global_cycles=cycles,
-                        global_collisions=(
-                            all_collisions
-                        ),
-                        global_skipped_files=(
-                            skipped_files
-                        ),
+                        global_collisions=all_collisions,
+                        global_skipped_files=skipped_files,
                         report_header=report_header,
                         index_dict=index_dict,
                     )
-                )
+                    if layer_sliced["summary"].get("computation_mode") == "full":
+                        layer_sliced["artifacts_compact"] = bind_compact_artifact_report(
+                            layer_sliced["artifacts_compact"], index_dict.registry, modules
+                        )
 
                 # Ensure the layer pipeline sees the same
                 # persistent identity dictionary.
@@ -500,17 +498,14 @@ def execute_global_pipeline(
             )
             == "full"
         ):
-            layer_dir = (
-                f"{repo_name}_high_risk_layers"
-            )
-
             write_layer_reports(
-                repo_name,
-                layer,
-                layer_sliced,
-                datestamp=datestamp,
+                repo_path=root_path,
+                layer_path=Path(root_path) / layer,
+                layer_name=layer,
+                layer_reports=layer_sliced,
+                run_id=run_id,
                 log=log,
-                layer_output_dir=layer_dir,
+                automatic=True,
             )
     emit_report_component_end(
         "high_risk_writes",
@@ -555,8 +550,8 @@ def execute_global_pipeline(
     checkpoint(progress_callback, "Writing global reports")
     write_global_reports(
         reports_data,
-        repo_name,
-        datestamp=datestamp,
+        repo_path=root_path,
+        run_id=run_id,
         log=log,
     )
 

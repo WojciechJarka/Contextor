@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from contextor.core.paths import atomic_write
+from contextor.core.paths import atomic_write, report_io_path
 from contextor.core.repository_identity import require_repository_identity, registry_meta_path
 from contextor.core.report_query import (
     ARTIFACT_ID_RE,
@@ -365,7 +365,7 @@ def load_report_catalog(report: Mapping, repo_path: str | Path) -> IndexCatalog:
 
 def read_bound_report(report_path: str | Path, repo_path: str | Path) -> tuple[dict, IndexCatalog]:
     try:
-        serialized = Path(report_path).read_bytes()
+        serialized = report_io_path(report_path).read_bytes()
     except FileNotFoundError as exc:
         raise ReportIdentityError("report_unavailable") from exc
     except OSError as exc:
