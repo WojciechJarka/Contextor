@@ -233,6 +233,7 @@ def test_compact_evidence_contract__report_diff_layers_include_evidence(tmp_path
 
 def test_compact_evidence_contract__layer_isolation_collections_include_evidence(tmp_path, monkeypatch):
     from contextor.mcp import report_helpers
+    (tmp_path / "adapter").mkdir()
 
     # adapter is rank 6, ui is rank 1 -> adapter calling ui is a violation
     ga_file = tmp_path / "testrepo_adapter_graph_analytics.json"
@@ -257,7 +258,7 @@ def test_compact_evidence_contract__layer_isolation_collections_include_evidence
         "dependency_type_breakdown": {"hard": 4},
     }
     ga_file.write_text(json.dumps(ga_payload), encoding="utf-8")
-    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name: ga_file)
+    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name, **kwargs: ga_file)
     monkeypatch.setattr(
         query_helpers,
         "read_registries",
@@ -290,6 +291,7 @@ def test_compact_evidence_contract__layer_isolation_collections_include_evidence
 
 def test_compact_evidence_contract__layer_isolation_report_noncompact_shape_unchanged(tmp_path, monkeypatch):
     from contextor.mcp import report_helpers
+    (tmp_path / "adapter").mkdir()
 
     ga_file = tmp_path / "testrepo_adapter_graph_analytics.json"
     ga_payload = {
@@ -311,7 +313,7 @@ def test_compact_evidence_contract__layer_isolation_report_noncompact_shape_unch
         "dependency_type_breakdown": {"hard": 4},
     }
     ga_file.write_text(json.dumps(ga_payload), encoding="utf-8")
-    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name: ga_file)
+    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name, **kwargs: ga_file)
     monkeypatch.setattr(
         query_helpers,
         "read_registries",
@@ -350,6 +352,7 @@ def test_compact_evidence_contract__layer_isolation_report_noncompact_shape_unch
 
 def test_compact_evidence_contract__layer_isolation_live_fallback_preserves_evidence_scope(tmp_path, monkeypatch):
     from contextor.mcp import report_helpers
+    (tmp_path / "adapter").mkdir()
 
     class Graph:
         hard_edges = {
@@ -364,7 +367,7 @@ def test_compact_evidence_contract__layer_isolation_live_fallback_preserves_evid
     class Engine:
         state = State()
 
-    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name: None)
+    monkeypatch.setattr(report_helpers, "get_canonical_report", lambda root, name, **kwargs: None)
     monkeypatch.setattr(mcp_runtime, "get_or_init_engine", lambda root: Engine())
 
     # 1. Compact live fallback

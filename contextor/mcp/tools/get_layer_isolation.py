@@ -1,10 +1,71 @@
 import json
 from pathlib import Path
+from contextor.core.paths import report_io_path
 
 from contextor.core.report_query import registry_maps_from_state
 from contextor.mcp import query_helpers
 from contextor.mcp import runtime as mcp_runtime
 from contextor.mcp import report_helpers
+
+
+def _dotted_layer_candidates(root: Path, selector: str) -> tuple[Path, ...]:
+    """Resolve existing directories without guessing dot separators."""
+    parts = selector.split(".")
+    pending = [(root, 0)]
+    visited = set()
+    matches = set()
+    while pending:
+        parent, offset = pending.pop()
+        state = (parent, offset)
+        if state in visited:
+            continue
+        visited.add(state)
+        if offset == len(parts):
+            matches.add(parent)
+            continue
+        for end in range(offset + 1, len(parts) + 1):
+            component = ".".join(parts[offset:end])
+            if component in {"", ".", ".."}:
+                continue
+            candidate = parent / component
+            if not report_io_path(candidate).is_dir():
+                continue
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(root):
+                continue
+            pending.append((resolved, end))
+    return tuple(sorted(matches, key=lambda path: path.as_posix()))
+
+
+def _resolve_layer_candidates(root: Path, selector: str) -> tuple[Path, ...]:
+    """Resolve a physical layer directory or its dotted selector."""
+    raw = selector.strip()
+    if not raw:
+        raise ValueError("Layer selector cannot be empty")
+    candidate = Path(raw).expanduser()
+    explicit_path = (
+        candidate.is_absolute()
+        or bool(candidate.anchor)
+        or "/" in raw
+        or "\\" in raw
+        or raw in {".", ".."}
+    )
+    if explicit_path:
+        if candidate.anchor and not candidate.is_absolute():
+            raise ValueError("Layer path must be absolute or repository-relative")
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError("Layer path is outside the repository")
+        if not report_io_path(resolved).is_dir():
+            return ()
+        return (resolved,)
+    return _dotted_layer_candidates(root, raw)
+
+
+def _layer_resolution_error(status: str, selector: str, **details) -> str:
+    return json.dumps({"status": status, "layer": selector, **details}, indent=2, ensure_ascii=False)
 
 
 def _resolve_cluster_ids(
@@ -35,20 +96,38 @@ def get_layer_isolation(
     fields: list[str] | None = None,
 ) -> str:
     root = Path(repo_path).expanduser().resolve()
-    repo_name = root.name
-
-    raw_layer = str(layer_name).strip().replace("\\", "/").strip("/")
-    candidate = Path(raw_layer).expanduser()
-    if candidate.is_absolute():
-        try:
-            raw_layer = candidate.resolve().relative_to(root).as_posix()
-        except ValueError:
-            return f"Error: Layer path '{candidate}' is outside the repository."
-    requested_layer = raw_layer.replace("/", ".")
-    normalized_layer_name = requested_layer.rsplit(".", 1)[-1]
-
-    ga_path = report_helpers.get_canonical_report(root, f"{repo_name}_{normalized_layer_name}_graph_analytics.json")
+    try:
+        candidates = _resolve_layer_candidates(root, layer_name)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return _layer_resolution_error("invalid_layer_scope", layer_name, reason=str(exc))
+    if not candidates:
+        return _layer_resolution_error("layer_scope_not_found", layer_name)
+    if len(candidates) != 1:
+        return _layer_resolution_error(
+            "ambiguous_layer_scope", layer_name,
+            candidates=[path.relative_to(root).as_posix() for path in candidates],
+        )
+    layer_target = candidates[0]
+    relative = layer_target.relative_to(root)
+    layer_path = relative.as_posix()
+    requested_layer = ".".join(relative.parts) or "."
+    normalized_layer_name = layer_target.name
+    report_scope = "layer"
+    ga_path = report_helpers.get_canonical_report(root, "graph_analytics.json", scope=report_scope, target=layer_target)
+    if ga_path is None:
+        report_scope = "automatic_layer"
+        ga_path = report_helpers.get_canonical_report(root, "graph_analytics.json", scope=report_scope, target=layer_target)
     if not ga_path:
+        if (
+            not relative.parts
+            or any("." in part for part in relative.parts)
+            or len(_dotted_layer_candidates(root, requested_layer)) != 1
+        ):
+            return _layer_resolution_error(
+                "layer_report_unavailable", layer_name, layer_path=layer_path,
+                reason="live_layer_scope_not_proven",
+                suggested_action={"tool": "analyze_layer", "repo_path": str(root), "layer_path": str(layer_target)},
+            )
         engine = mcp_runtime.get_or_init_engine(root)
         if engine and engine.state.dependency_graph:
             graph = engine.state.dependency_graph
@@ -121,6 +200,7 @@ def get_layer_isolation(
                 result = {
                     "layer": requested_layer,
                     "report_layer": normalized_layer_name,
+                    "layer_path": layer_path,
                     "data_source": "live_canonical_graph",
                     "module_count": len(layer_modules),
                     "clusters": cluster_view,
@@ -140,24 +220,34 @@ def get_layer_isolation(
                         )
                     result = {field: result[field] for field in fields}
                 return json.dumps(result, indent=2)
-        summary_path = report_helpers.get_canonical_report(root, f"{repo_name}_summary.json")
-        if not summary_path:
+        if len(relative.parts) != 1:
+            return _layer_resolution_error(
+                "layer_report_unavailable", layer_name, layer_path=layer_path,
+                reason="no_dedicated_report_or_live_layer_evidence",
+            )
+        summary_path = report_helpers.get_canonical_report(root, "summary.json")
+        if summary_path is None:
             return f"Error: No layer report found for '{normalized_layer_name}' and no global summary found."
         try:
-            summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            for layer in summary.get("layer_index", []):
-                if layer.get("layer") == normalized_layer_name:
-                    return json.dumps(layer, indent=2)
-            return (
-                f"Layer '{requested_layer}' has no dedicated report and is not "
-                "present in the global top-level layer index. Run analyze_layer "
-                "for this nested layer first."
+            summary = json.loads(report_io_path(summary_path).read_text(encoding="utf-8"))
+            matches = [layer for layer in summary.get("layer_index", []) if layer.get("layer") == layer_path]
+            if len(matches) > 1:
+                return _layer_resolution_error(
+                    "ambiguous_layer_summary", layer_name, layer_path=layer_path,
+                    data_source=str(summary_path),
+                )
+            if len(matches) == 1:
+                result = {**matches[0], "layer_path": layer_path, "data_source": str(summary_path)}
+                return json.dumps(result, indent=2)
+            return _layer_resolution_error(
+                "layer_report_unavailable", layer_name, layer_path=layer_path,
+                reason="layer_not_in_global_top_level_index",
             )
         except Exception as e:
             return f"Error reading fallback layer info: {e}"
 
     try:
-        ga = json.loads(ga_path.read_text(encoding="utf-8"))
+        ga = json.loads(report_io_path(ga_path).read_text(encoding="utf-8"))
         engine = None
         try:
             engine = mcp_runtime.get_or_init_engine(root)
@@ -257,6 +347,8 @@ def get_layer_isolation(
         result = {
             "layer": requested_layer,
             "report_layer": normalized_layer_name,
+            "layer_path": layer_path,
+            "report_scope": report_scope,
             "data_source": str(ga_path),
             "module_count": ga.get("module_count", 0),
             "clusters": cluster_collection,

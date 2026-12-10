@@ -6,17 +6,23 @@
   ],
   "parameters": [
     "repo_path (string, required): canonical repository root.",
-    "layer_name (string, required): target architectural layer name or path selector (accepts dotted layer names and nested layer paths).",
+    "layer_name (string, required): physical layer directory, expressed as an absolute repository-contained path, repository-relative path, or unambiguous dotted selector. Ambiguous dotted selectors require an explicit path.",
     "max_clusters (integer or null, default 8): maximum number of cluster entries to return; pass null for unlimited clusters.",
     "max_boundary_violations (integer or null, default 10): maximum number of boundary violations to return; pass null for unlimited violations.",
     "compact (boolean, default true): when true, returns up to 3 bounded evidence items per non-empty collection with total, truncated, and expand metadata; set to false for full items.",
     "fields (array of strings or null, default null): optional projection list of top-level keys to return; null returns the full response."
   ],
   "behavior": [
-    "1. Uses a dedicated layer report when present and otherwise derives bounded boundary evidence from canonical LIVE state.\n2. Clusters and boundary violations are independently bounded by max_clusters and max_boundary_violations.\n3. Collections always expose total and truncated metadata with expand instructions.\n4. Preserves full requested layer identity without imposing artificial hierarchy changes."
+    "1. Resolves an existing repository-contained layer directory. Reads the manual current report for that exact scope, then the automatic current report for the same scope. If neither exists, canonical LIVE boundary evidence is used only when the dotted scope is unambiguous and contains no literal dotted directory components. FULL summary fallback is restricted to the exact top-level directory.\n2. Clusters and boundary violations are independently bounded by max_clusters and max_boundary_violations.\n3. Collections always expose total and truncated metadata with expand instructions.\n4. Preserves full requested layer identity without imposing artificial hierarchy changes."
   ],
   "freshness": [],
-  "errors": [],
+  "errors": [
+    "invalid_layer_scope: invalid or external layer path.",
+    "layer_scope_not_found: no matching physical directory.",
+    "ambiguous_layer_scope: multiple directories match the dotted selector; use an explicit path.",
+    "layer_report_unavailable: no suitable report or permitted fallback.",
+    "ambiguous_layer_summary: duplicate entries for the selected top-level directory."
+  ],
   "usage_notes": [
     "LLM use: call before moving modules or changing layer boundaries. Resolve a\ntruncated tail only when the planned edit touches that omitted evidence."
   ],

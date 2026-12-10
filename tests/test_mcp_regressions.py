@@ -3680,6 +3680,8 @@ def test_module_context_compact_max_items_none_caps_evidence_to_three(
 def test_layer_isolation_addresses_nested_dotted_and_path_layers(
     tmp_path, monkeypatch, query
 ):
+    target = tmp_path / "contextor" / "core" / "reporting_engine"
+    target.mkdir(parents=True)
     report = tmp_path / "nested_graph.json"
     report.write_text(
         json.dumps(
@@ -3695,9 +3697,9 @@ def test_layer_isolation_addresses_nested_dotted_and_path_layers(
     )
     requested = []
 
-    def canonical(_root, filename):
-        requested.append(filename)
-        return report if filename.endswith("_reporting_engine_graph_analytics.json") else None
+    def canonical(_root, filename, *, scope="full", target=None):
+        requested.append((filename, scope, target))
+        return report if filename == "graph_analytics.json" and scope == "layer" else None
 
     monkeypatch.setattr(report_helpers, "get_canonical_report", canonical)
     monkeypatch.setattr(query_helpers, "read_registries",
@@ -3708,60 +3710,44 @@ def test_layer_isolation_addresses_nested_dotted_and_path_layers(
         asyncio.run(mcp_server.get_layer_isolation.fn(str(tmp_path), query))
     )
 
-    assert requested == [
-        f"{tmp_path.name}_reporting_engine_graph_analytics.json"
-    ]
+    assert requested == [("graph_analytics.json", "layer", target)]
     assert result["layer"] == "contextor.core.reporting_engine"
     assert result["report_layer"] == "reporting_engine"
+    assert result["layer_path"] == "contextor/core/reporting_engine"
+    assert result["report_scope"] == "layer"
     assert result["module_count"] == 2
 
 
-def test_layer_isolation_reads_report_from_shared_output_dir(tmp_path, monkeypatch):
-    repo = tmp_path / "sample_repo"
-    repo.mkdir()
-    reports = tmp_path / "shared_reports"
-    reports.mkdir()
-    report = reports / "sample_repo_package_graph_analytics.json"
-    report.write_text(
-        json.dumps(
-            {
-                "module_count": 1,
-                "modules": {},
-                "module_dependency_matrix": {},
-                "shared_usage_clusters": [],
-                "dependency_type_breakdown": {},
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(report_helpers, "resolve_output_dir", lambda: reports)
-    monkeypatch.setattr(query_helpers, "read_registries",
-        lambda _root: ({}, {}, {}, {}),
-    )
-
-    result = json.loads(
-        asyncio.run(mcp_server.get_layer_isolation.fn(str(repo), "package"))
-    )
-
+def test_layer_isolation_reads_repository_scoped_report(isolated_dirs, monkeypatch):
+    from contextor.core.paths import atomic_write, current_report_dir, report_io_path
+    from contextor.core.repository_identity import ensure_repository_identity
+    repo = isolated_dirs / "sample_repo"
+    target = repo / "package"
+    target.mkdir(parents=True)
+    ensure_repository_identity(repo)
+    report = current_report_dir(repo, "layer", target) / "graph_analytics.json"
+    atomic_write(report_io_path(report), json.dumps({
+        "module_count": 1, "modules": {}, "module_dependency_matrix": {},
+        "shared_usage_clusters": [], "dependency_type_breakdown": {},
+    }))
+    monkeypatch.setattr(query_helpers, "read_registries", lambda _root: ({}, {}, {}, {}))
+    monkeypatch.setattr(mcp_runtime, "get_or_init_engine", lambda _root: None)
+    result = json.loads(asyncio.run(mcp_server.get_layer_isolation.fn(str(repo), "package")))
     assert result["module_count"] == 1
     assert result["data_source"] == str(report)
+    assert result["layer_path"] == "package"
+    assert result["report_scope"] == "layer"
     assert not (repo / "output").exists()
 
 
-def test_layer_isolation_handles_missing_shared_output_dir(tmp_path, monkeypatch):
-    repo = tmp_path / "sample_repo"
-    repo.mkdir()
-    monkeypatch.setattr(
-        report_helpers,
-        "resolve_output_dir",
-        lambda: tmp_path / "missing_reports",
-    )
-
+def test_layer_isolation_handles_missing_repository_output(isolated_dirs, monkeypatch):
+    from contextor.core.repository_identity import ensure_repository_identity
+    repo = isolated_dirs / "sample_repo"
+    (repo / "package").mkdir(parents=True)
+    ensure_repository_identity(repo)
+    monkeypatch.setattr(mcp_runtime, "get_or_init_engine", lambda _root: None)
     result = asyncio.run(mcp_server.get_layer_isolation.fn(str(repo), "package"))
-
-    assert result == (
-        "Error: No layer report found for 'package' and no global summary found."
-    )
+    assert result == "Error: No layer report found for 'package' and no global summary found."
 
 
 def test_symbol_implementation_previews_costs_and_fetches_complete_ast_symbols(
