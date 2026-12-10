@@ -1103,3 +1103,400 @@ Nie zatwierdzono jeszcze projektu
 konsolidacji ani rozszerzenia DSL.
 
 === END MCP-23 ===
+
+=== MCP-24 — query_canonical_projection ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-24-D1 + niezależny odczyt kodu
+przez audytora.
+
+24.01 FIX — Projektowy hardcode konsumentów
+Owner: contextor/core/api/api_consumers.py.
+Symbol: extract_api_consumers.
+Linie 216–217:
+consumer != "core.api_consumers"
+and consumer != "contextor.core.api.api_consumers"
+
+Bezwarunkowe wykluczenie konkretnych nazw
+modułów, niezależne od definera i repozytorium.
+Komentarz deklaruje self-reference filtering,
+ale implementacja nie sprawdza self-reference.
+Możliwe pominięcie rzeczywistych konsumentów
+oraz rozbieżności względem kategorii usage.
+Problem producenta faktów, nie outputu MCP.
+Nie zastępować kolejnymi wyjątkami nazw.
+
+24.02 FIX — Pozyskanie engine przed walidacją
+get_or_init_engine wykonywane przed
+execute_projection/validate_request.
+Niepoprawny request może powodować LIVE probe,
+hydration lub migrację legacy snapshot.
+Brak engine może przesłonić błąd requestu.
+
+24.03 FIX — AssertionError dla null version
+language_version=null przy jawnej schema_version
+powoduje nieustrukturyzowany błąd toola.
+Owner: runtime.validate_request.
+Potwierdzono runtime.
+Brak użytecznej informacji naprawczej.
+
+24.04 FIX — TypeError dla niehashowalnych wersji
+Lista jako schema_version powoduje wyjątek
+podczas sprawdzania przynależności do set.
+Potwierdzono runtime.
+Analogiczna ścieżka dotyczy innych
+niehashowalnych wartości wersji.
+Walidować typ przed membership check.
+
+24.05 REVIEW — Kolejność kontroli request budget
+MAX_REQUEST_BYTES sprawdzany po części
+operacji strukturalnych i walidacji wersji.
+Nie wszystkie niepoprawne requesty docierają
+do kontroli budżetu.
+Rozróżnić ochronę zasobów od kolejności
+zgłaszania błędów kontraktu.
+
+24.06 FIX — Niejednoznaczna niedostępność modelu
+Brak jawnego directory-existence gate.
+Nieistniejące repozytorium zwraca
+canonical_state_unavailable z zaleceniem
+uruchomienia analyze_project.
+Komunikat mówi o braku LIVE, chociaż
+narzędzie obsługuje również snapshot.
+Rozróżnić przyczyny niedostępności.
+
+24.07 FIX — Brak provenance i revision
+Success response nie zawiera:
+canonical_revision, state_id,
+authority identity, provenance,
+workspace_sync ani family freshness.
+Nie można powiązać wyniku z generacją modelu.
+Nie utożsamiać lokalnego engine z LIVE.
+
+24.08 REVIEW — Spójność współbieżnego odczytu
+DSL wykonuje projekcję lokalnego engine.state
+po zakończeniu acquisition lock.
+Brak query-scoped generation receipt.
+Nie ustalono gwarancji niezmienności
+odczytywanego stanu dla całego zapytania.
+Brak runtime witness torn read.
+Porównać granice transakcyjne z LIVE
+canonical_query IPC, bez automatycznego
+utożsamiania obu mechanizmów.
+
+24.09 FIX — Brak kontroli family freshness
+Executor sprawdza module_current_truth,
+ale nie sprawdza bezpośrednio freshness
+artifact_consumption, dependency graph
+ani resync_required.
+Parse freshness nie dowodzi aktualności
+wszystkich rodzin faktów.
+Zweryfikować obowiązujące gwarancje
+acquisition boundary przed implementacją.
+
+24.10 FIX — Freshness sprawdzana po filtracji
+Stale rekord może nie spełnić filtra
+opartego na nieaktualnych faktach.
+Nie zostanie objęty sprawdzeniem freshness.
+Brak rekordu także nie podlega sprawdzeniu.
+Możliwy nieuzasadniony wniosek negatywny.
+Potwierdzono ścieżkę kodu,
+nie wymuszano stale runtime.
+
+24.11 REVIEW — Zakres fail-closed freshness
+Kontrola obejmuje wszystkie matches
+przed zastosowaniem limit.
+Stale rekord poza zwracanym prefiksem
+może zablokować cały wynik.
+Rozróżnić gwarancje kompletności zbioru,
+wiarygodność total_matches i dostępność
+poszczególnych rekordów.
+Nie osłabiać fail-closed mechanicznie.
+
+24.12 REVIEW — Domyślna module parse truth
+module_current_truth przy braku wpisu
+module_parse_freshness zwraca fresh/current.
+Ustalić obowiązujący invariant sparse map
+i warunki jego zachowania.
+Nie uznawać braku wpisu automatycznie
+za błąd producenta.
+Sprawdzić znaczenie przy brakującym module
+oraz niepełnych danych historycznych.
+
+24.13 FIX — Brak freshness konsumentów
+Artifact row sprawdza freshness definera.
+Nie sprawdza poszczególnych consumer modules.
+Fresh definer nie dowodzi aktualności
+wszystkich zwróconych relacji konsumpcji.
+Powiązać z kontraktem family freshness.
+
+24.14 FIX — Brak grafu a pusty wynik
+dependency_records dla graph=None
+zwraca pustą kolekcję.
+Executor może zwrócić status=ok,
+total_matches=0.
+Nie rozróżnia braku grafu od grafu
+bez pasujących zależności.
+
+24.15 REFINE — Semantyka negative results
+Zero matches oznacza brak dopasowań
+w zmaterializowanej projekcji.
+Nie dowodzi nieobecności modułu lub symbolu
+w aktualnym workspace.
+Brak informacji o coverage i source authority.
+Powiązać z MCP-23.
+
+24.16 REVIEW — Legacy consumer projection
+artifact_records korzysta z own_symbols
+i state.artifacts[*].consumers.
+Nie odczytuje bezpośrednio znormalizowanej
+canonical artifact_consumption.
+
+W eksperymencie pkg.core::answer:
+DSL i narzędzia wyspecjalizowane zwracają
+main oraz pkg.__init__ jako konsumentów.
+Zgodność wybranego zbioru potwierdzona.
+Pełna równoważność rodzin i rewizji
+nie została atestowana.
+
+Uwzględnić MCP-09/23 i wspólną mapę
+właścicieli faktów.
+Nie traktować projekcji jako niezależnego
+producenta bez dowodu.
+
+24.17 FIX — Niespójność count/list
+Ordinary producer extract_api_consumers
+ustawia total=len(consumers).
+DSL kopiuje total i listę niezależnie.
+Brak walidacji ich spójności.
+Brakujące właściwości mogą zostać
+zinterpretowane jako 0 oraz [].
+Filtry count_* używają długości listy,
+nie pola consumer_count.
+Nie zaobserwowano runtime mismatch.
+
+24.18 FIX — Nieuzasadnione consumers_truncated=false
+Przy evidence_limit=None executor ustawia
+consumers_truncated=False bez porównania
+len(raw_consumers) z consumer_count.
+
+Brak lokalnego limitu nie dowodzi
+kompletności wejściowej kolekcji.
+Potwierdzono kod.
+Nie potwierdzono odziedziczonego
+upstream truncation w aktualnym runtime.
+Nie utożsamiać potencjalnej niespójności
+z zaobserwowaną utratą danych.
+
+24.19 UNIFY — Niespójne systemy tożsamości
+DSL module_id dla pkg.core: "pkg.core".
+Registry module_id: "3/1".
+Registry artifact_id: "A3/1".
+DSL nie udostępnia artifact_id.
+Te identyfikatory nie są wymienne.
+Ujednolicić nazewnictwo i interpretację
+z zachowaniem rzeczywistego ownera ID.
+Powiązać z MCP-23.
+
+24.20 REFINE — Eager materialization
+Każde zapytanie buduje i sortuje cały root:
+modules, artifacts albo dependencies.
+Dopiero następnie stosuje predykaty.
+Exact eq nie korzysta z indeksu.
+limit=1 ogranicza transmisję,
+nie wcześniejszą materializację i scan.
+
+24.21 REFINE — Brak selektywności pól
+module_records materializuje wszystkie ImportRef
+również bez imports w select.
+artifact_records kopiuje consumer lists
+również bez consumers w select.
+Wylicza kind, signature i consumer_count
+niezależnie od potrzeb zapytania.
+Oddzielić pozyskanie faktów wymaganych
+przez filtry od wymaganych przez output.
+
+24.22 REFINE — Powtarzane freshness checks
+module_current_truth wywoływane per matched row
+lub dependency endpoint.
+Ten sam moduł może być sprawdzany wielokrotnie.
+Przy stale dodatkowe odczyty do budowy details.
+Ocenić koszt i możliwość współdzielenia
+wyników w obrębie jednej generacji.
+
+24.23 UNIFY — Arbitralne ograniczenia transmisji
+DEFAULT_LIMIT=20, MAX_LIMIT=200.
+V1.1 DEFAULT_EVIDENCE_LIMIT=3.
+V1.0 brak nested evidence cap.
+select=[] oznacza wszystkie selectable fields.
+Mały limit rekordów nie ogranicza
+rozmiaru pojedynczego rekordu.
+Powiązać z MCP-23 i wspólnym budżetem.
+
+24.24 FIX — Brak kompletnej kontynuacji
+Brak cursor, offset i stable continuation.
+Brak allow_large_output.
+Guard może zastąpić poprawny wynik
+odpowiedzią confirmation_required.
+Runtime: 716 modułów, limit=200,
+select=["module_name"], estimated 17295 B,
+threshold 15360 B.
+Nie ma gwarantowanego odzyskania
+całego dopasowanego zbioru.
+Filtrowanie przez prefiksy nie zastępuje
+bezstratnej paginacji związanej z rewizją.
+
+24.25 REFINE — Expand powtarza całe zapytanie
+retry_with_full_evidence zawiera kopię requestu
+z evidence_limit=null.
+Brak powiązania z pierwotną rewizją.
+Powtarza wykonanie i może napotkać
+top-level limit lub output guard.
+Instrukcja retry może być droższa
+od pominiętych danych.
+
+Runtime:
+3 z 13 konsumentów + expand: 2639 B.
+Wszystkich 13 konsumentów: 2616 B.
+Compact odpowiedź większa o 23 B,
+mimo przekazania mniejszej ilości wiedzy.
+
+24.26 UNIFY — Globalna diagnostyka
+Injector dodaje aktualną diagnostykę
+niezależnie od wąskiego DSL select.
+Brak powiązania z rewizją projekcji.
+fields/select mają różne znaczenie
+w mechanizmie wspólnego wrappera.
+Zgodnie ze wspólnym kontraktem globalna
+diagnostyka domyślnie wyłączona.
+Zachować niezbędną lokalną freshness,
+coverage i ostrzeżenia.
+
+24.27 EXTEND — Output contract i LLM fallback
+Success może utracić identyfikatory
+przez select.
+Top-level truncated nie obejmuje
+nested evidence truncation.
+Stale/unavailable zawiera affected_modules
+potencjalnie o dużym rozmiarze.
+Brak jednolitego budżetu odpowiedzi.
+
+Zachować działające strukturalne błędy
+unknown_field i invalid_operator_for_type
+z rzeczywistymi allowed_fields/operators.
+Naprawić wyjątki wersji i niekompletne
+instrukcje odzyskania dużych wyników.
+Powiązać z LLM_FALLBACK_INTEGRITY.
+
+24.28 EXTEND — Profiler
+Oddzielić:
+repo resolution,
+engine acquisition/hydration,
+request validation,
+record builder per root,
+canonical fact acquisition,
+normalization i nested list copying,
+sorting,
+predicate scan,
+freshness checks,
+limit/select,
+nested evidence shaping,
+serialization,
+diagnostics,
+output guard,
+transport.
+
+Rozdzielić cold/warm acquisition.
+Nie utożsamiać LIVE canonical_query IPC
+z lokalnym wykonaniem DSL.
+Zachować wspólne atomowe operacje.
+Uwzględnić overhead profilera.
+
+RUNTIME EVIDENCE:
+26 odpowiedzi read-only:
+23 DSL i 3 narzędzia porównawcze.
+Wszystkie rozmiary UTF-8 zweryfikowane
+programowo przez audytora.
+
+Module exact: 1199 B / 432 ms.
+Bez diagnostyki: 301 B.
+
+Module imports v1: 1409 B / 359 ms.
+Bez diagnostyki: 511 B.
+
+Module imports v1.1 zero: 1716 B / 282 ms.
+Bez diagnostyki: 818 B.
+
+Module imports v1.1 full: 1443 B / 310 ms.
+Bez diagnostyki: 545 B.
+
+Artifact exact: 1339 B / 300 ms.
+Bez diagnostyki: 441 B.
+
+Dependency exact: 1194 B / 299 ms.
+Bez diagnostyki: 296 B.
+
+Broad limit=1: 1797 B / 569 ms.
+Bez diagnostyki: 247 B.
+total_matches=716.
+
+Broad limit=200: 1898 B / 512 ms.
+Guard estimated=17295 B.
+Threshold=15360 B.
+Brak kompletnego wyniku.
+
+No matches: 1088 B / 294 ms.
+Bez diagnostyki: 190 B.
+
+Consumer default: 2639 B / 721 ms.
+Bez diagnostyki: 1089 B.
+3 z 13 konsumentów + expand.
+
+Consumer full: 2616 B / 1002 ms.
+Bez diagnostyki: 1066 B.
+13 z 13 konsumentów.
+
+Unknown field: 324 B / 211 ms.
+Invalid operator: 395 B / 621 ms.
+Schema null: 249 B / 334 ms.
+Language null: 49 B / 1209 ms, isError=true.
+Schema list: 109 B / 1392 ms, isError=true.
+Limit=201: 195 B / 359 ms.
+Missing repo: 264 B / 149 ms.
+
+Specialist artifact blast:
+snapshot provenance, revision=3,
+workspace_sync=verified.
+Nie dowodzi identycznej authority
+wszystkich wcześniejszych zapytań DSL.
+
+Czasy klienta nie są pomiarami atomowymi
+ani benchmarkiem.
+
+UNKNOWN:
+Brak runtime stale/LKG/resync witness.
+Brak runtime torn-read witness.
+Niepotwierdzona pełna równoważność
+legacy i canonical consumer projections.
+Niepotwierdzone upstream list truncation.
+Brak atestacji rewizji każdego wyniku DSL.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR CONCLUSION:
+DSL zapewnia użyteczny deklaratywny
+mechanizm filtrowania i projekcji.
+
+Obecnie nie zapewnia selektywnego acquisition,
+pełnej identyfikacji authority,
+gwarantowanej kompletności transferu
+ani wystarczających gwarancji interpretacji
+negatywnych wyników.
+
+Zachować użyteczne elementy kontraktu MCP-23.
+Nie zatwierdzono konsolidacji DSL
+z wyspecjalizowanymi narzędziami.
+
+Hardcode extract_api_consumers wymaga naprawy
+na poziomie producenta faktów.
+
+=== END MCP-24 ===
