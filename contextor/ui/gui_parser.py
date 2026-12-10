@@ -5,12 +5,14 @@ Search tool GUI for filtering JSON output matrices,
 exploring semantic linkages and public API intersections.
 """
 
+import hashlib
 import json
 import os
 import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from contextor.core.paths import atomic_write, report_io_path, repository_output_dir
 from contextor.core.report_query import (
     filter_public_artifact_report,
     query_indexed_report,
@@ -37,13 +39,25 @@ def find_contextor_registry(repo_path):
     raise Exception(f"Could not find central Contextor registries for {repo_path}")
 
 
-def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
+def _save_projection(projection: dict, repo_path, output_dir, filename: str) -> str:
+    """Persist a projection in its source report namespace."""
+    directory = (repository_output_dir(repo_path, base=output_dir) / "projections" / projection["source_report_digest"])
+    output_path = directory / filename
+    atomic_write(report_io_path(output_path), json.dumps(projection, indent=2, ensure_ascii=False))
+    return str(output_path)
+
+
+def _filtered_projection_filename(search_term: str, public_api_only: bool) -> str:
+    """Derive a stable identity from complete filter inputs."""
+    serialized = json.dumps([search_term, public_api_only], ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    return f"filter_{hashlib.sha256(serialized).hexdigest()}.json"
+
+
+def rewrite_index_to_text(json_path, repo_path, output_dir=None):
     """Rewrite a verified compact report with its historical index."""
 
-    if not os.path.exists(json_path):
+    if not report_io_path(json_path).exists():
         raise FileNotFoundError(f"File {json_path} does not exist.")
-
-    base_name = os.path.basename(json_path)
 
     data, catalog = read_bound_report(json_path, repo_path)
 
@@ -85,29 +99,15 @@ def rewrite_index_to_text(json_path, repo_path, output_dir="output"):
                 )
         rewritten_data["shared_artifacts"] = shared_artifacts
 
-    text_dir = os.path.join(output_dir, "text")
-    os.makedirs(text_dir, exist_ok=True)
-
-    new_name = base_name.replace(".json", "_text.json")
-    output_path = os.path.join(text_dir, new_name)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(
-            rewritten_data,
-            f,
-            indent=2,
-            ensure_ascii=False,
-        )
-
-    return output_path
+    return _save_projection(rewritten_data, repo_path, output_dir, "rewrite.json")
 
 # ==========================================================
 # This parser requires a verified schema-v4 compact report and its historical index.
 # ==========================================================
-def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output", public_api_only=False):
+def parse_and_filter_json(json_path, search_term, repo_path, output_dir=None, public_api_only=False):
     """Select complete indexed artifact blocks and save their resolved text form."""
 
-    if not os.path.exists(json_path):
+    if not report_io_path(json_path).exists():
         raise FileNotFoundError(f"File {json_path} does not exist.")
 
     data, catalog = read_bound_report(json_path, repo_path)
@@ -143,17 +143,7 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir="output"
         "source_report_digest": data["report_digest"],
     }
 
-    sanitized_name = search_term.replace(".", "_").replace("/", "_")
-    prefix = "parsed_api_compact" if public_api_only else "parsed_compact"
-    
-    output_filename = f"{prefix}_{sanitized_name}.json"
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, output_filename)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(parsed_data, f, indent=2, ensure_ascii=False)
-
-    return output_path
+    return _save_projection(parsed_data, repo_path, output_dir, _filtered_projection_filename(search_term, public_api_only))
 
 
 def run_parser_window(repo_path=None, parent=None):
