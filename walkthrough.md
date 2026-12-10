@@ -1,365 +1,194 @@
-# MCP-21-D1 — get_layer_isolation
+# MCP-22-D1 — get_report_diff
 
-Discovery only, 2026-12-10. DIRECT_EVIDENCE: current MCP read/visible report. CODE_PATH_PROVED: inspected source. CONTRACT_PROVED: existing tests. No production/test edits, analyses, profiler, restart or report modifications.
+Discovery only, 2026-12-10. DIRECT_EVIDENCE: current read-only MCP/report files. CODE_PATH_PROVED: inspected source. CONTRACT_PROVED: existing tests. No production/test edits, analyses, report generation, profiler, or restart. `audyt MCP.txt` untouched.
 
 ## INPUT_CONTRACT
 
-CODE_PATH_PROVED: `root=Path(repo_path).expanduser().resolve()`. Layer input becomes `str(layer_name).strip().replace("\\", "/").strip("/")`, then `Path(...).expanduser()`; if absolute, resolve and require relative_to root. Requested layer is slashes replaced by dots; report leaf is final dotted component. Thus `pkg/core` and `pkg.core` both request `pkg.core`; nested paths retain full dotted selector but report lookup uses only `core`. Windows drive absolute paths are recognized after slash replacement (runtime `C:\Temp\Contextor_Repo\contextor\core` became `contextor.core`). Leading slash/UNC markers are stripped *before* is_absolute, so rooted/UNC forms can be reinterpreted as relative; a path outside root with drive is rejected, but `/outside` loses its absolute marker. `""`, root path, `"."`, `".."` are not explicitly rejected or canonicalized into a root-layer request. A root absolute path becomes empty selector. `.." is merely a dotted selector if not absolute, not directory traversal. Missing layer falls through graph/summary and returns prose, not a structured not_found.
+`repo_path` is required as a string by MCP schema; function resolves expanduser/absolute path and uses only its basename for report lookup. It does not check whether directory exists or matches report identity. Missing report, including nonexistent repo, returns prose guidance to run analyze_project twice. Corrupt JSON or invalid shape within try returns prose `Error reading diff report: ...`; missing `report_diff` and `layers` default to empty dict and are projected as zero changed layers, potentially implying no known layer changes from absent knowledge. If top-level JSON is not a dict, `.get` raises and is caught. If `report_diff.layers` is malformed, `.items` raises and is caught. Missing metric/debt/layer fields inside otherwise valid diff are passed through unvalidated.
 
-`max_clusters` default 8, `max_boundary_violations` default 10; `None` unbounded *stored entries*, 0/negative zero entries through bounded_items, no validation error. Compact adds cap 3 (or less if max limit <3). `fields=None` full, `[]` empty native dict (wrapper may add diagnostics), selected fields project top-level only. Unknown fields validated only in dedicated/graph result after report read or graph traversal; summary fallback ignores fields, compact and both limits. Outside-root and prose fallback bypass projection. There is no uniform validation/admission stage.
+`max_items` default 20, None all stored changed layers, 0/negative zero entries through `bounded_items`. Compact default true adds evidence cap 3; false uses bounded `items`. `fields=None` returns all report keys after shaping, `[]` yields empty native JSON object but wrapper injects current diagnostics, selected fields only selected top-level keys, unknown fields rejected *after* full report read and shaping. Allowed fields are `set(diff_data)` from the concrete file, so incomplete/extended file changes validation contract. No stable schema or early validation. Errors are mixed prose and JSON; arbitrary extra top-level file keys pass through.
 
 ## HELPER_INVENTORY
 
-`get_layer_isolation` normalizes, chooses source and projects. `report_helpers.get_canonical_report` searches installation-wide output by basename, then immediate subdirs. `mcp_runtime.get_or_init_engine` may hydrate LIVE or snapshot. `registry_maps_from_state` or `query_helpers.read_registries` resolves report IDs. `query_helpers.bounded_items` bounds collections; `_resolve_cluster_ids` maps IDs. `generate_graph_analytics_report`, `_filter_scope`, `build_module_dependency_matrix`, `build_jaccard_clusters`, `_compute_dep_type_breakdown`, `_classify_layer` produce dedicated facts. `mcp_server` global injector adds diagnostics for JSON responses without nonempty fields.
+Producer: `reporting_engine.pipeline` builds current summary, `io_manager.write_global_reports` calls `_automatic_report_diff`, `core.git.diff_engine.diff_reports`, `detect_regression`, `formatting.save_json` and `paths.atomic_write`. Consumer: `get_report_diff` does lookup/read/JSON/shaping; `get_project_architecture._load_report_bundle` independently reads the same report file as one bundle member. `query_helpers.bounded_items` bounds only changed layer rows.
 
-## SOURCE_AUTHORITY
+## REPORT_PRODUCER
 
-**A dedicated report:** first priority whenever matching basename exists, even if current canonical model has a different revision. Generator takes scope-filtered artifact consumption and hard edges, computes weighted module dependency matrix and Jaccard clusters, stores module category, module_count and dependency-type breakdown. Tool reads JSON, then resolves compact IDs through *current* registry (LIVE only when engine provenance=live, state not resync and registry transaction usable; otherwise persistent registry). No report timestamp/revision/freshness comparison. A malformed report/read/registry error yields prose `Error extracting layer isolation`. Stale/resync state does not reject the report; it only changes registry selection.
+CODE_PATH_PROVED: during global reporting, current summary is constructed in RAM. `write_global_reports` calls `_automatic_report_diff` when `reports_data.diff_report` is absent/None. It reads existing canonical `<repo_basename>_summary.json` before writing current summary, compares via `diff_reports`, classifies, then writes structure/collisions/artifacts/graph, diff canonical and optional timestamped snapshot, finally current summary canonical and snapshot. Thus selected pair is prior readable canonical summary and current in-memory summary, not necessarily last two *completed* analyses. A first run with no prior summary yields no new diff, but an older diff file is not removed; subsequent query may show stale diff. If prior summary corrupt/unreadable, no new diff. A failure before diff write leaves prior diff; a failure after diff write but before summary write can leave new diff with old canonical summary. Atomic write protects individual file replacement, not bundle transaction. Concurrent writers have no compare-and-swap at this level; global coordinator may serialize ordinary analyses, but this function alone does not bind report generations. An explicitly supplied diff_report bypasses automatic computation. If two runs share commit, summaries still compared by counts (test in `tests/test_pipeline.py`); uncommitted workspace differences can affect counts. Exclude-path or parse-coverage differences can change summary counts and be called regression, without source cause recorded. Syntax-skipped files may appear in summary but are not compared. No schema compatibility check. Basename lookup can select reports from unrelated repo or historical output.
 
-**B canonical graph:** only when no dedicated report, engine and dependency graph are truthy, and some state.modules match exact requested dotted name or prefix. It traverses hard and soft graph edges, counting outbound edges by type and collecting all crossing edges (inbound/outbound); no artifact consumption, clusters or policy evaluation. It does not check `resync_required`, graph family freshness or engine provenance. Literal `data_source="live_canonical_graph"` is assigned even to snapshot-hydrated engine. Runtime on experimental `pkg.core` returned this label, but output alone does not prove engine provenance. No revision/source identity in response. Error in hydration is not caught in this branch and may escape tool.
+## COMPARISON_AUTHORITY
 
-**C summary fallback:** when no dedicated report and graph path unavailable or target absent, reads global `<repo>_summary.json` and returns first `layer_index` entry whose layer equals report *leaf* name. This is a top-level summary index (module count, health status etc.), not isolation facts; nested request may resolve same leaf entry as unrelated layer. It ignores fields/compact/limits. Missing summary or entry returns prose. The summary can be historical, and no freshness proof is checked.
+Produced keys: `classification`, `baseline`, `current`, `comparison_basis="consecutive_canonical_runs"`, `report_diff`. Baseline/current are copied *only* from each summary's `report_header`: schema_version, generated_at, data_source, Git commit_sha and branch (or empty/partial dict if absent). They contain no repo_id, canonical revision/state_id, workspace fingerprint, job ID, source coverage, excludes, report content hash, or LIVE publication receipt. The diff algorithm does not use either header for matching; it compares selected numeric fields from summary payloads. Same Git HEAD does not mean same model or workspace. Different excludes can lower/increase counts and trigger apparent architectural regression. `get_report_diff` never checks current LIVE/snapshot, so report_diff may describe historical reports unrelated to current authority. Runtime Contextor baseline/header 2026-12-07 and current/header 2026-12-09; experimental pair 2026-12-09 01:47:42/01:47:47 with null Git commits. Current canonical summary snapshots with corresponding dates were visible; this does not prove LIVE parity.
+
+## SEMANTIC_DIFF_COVERAGE
+
+| Fact / canonical owner | Comparison input and identity | Delta semantics | Coverage and limits |
+|---|---|---|---|
+| Module set / summary graph metrics | `metrics.nodes` count only | new-old | Renames, replacements and same-count add/remove invisible; no module IDs. |
+| Dependency topology / summary metrics | `edges_total`, `edges_hard`, `edges_soft`, `in_degree_max`, `out_degree_max` | new-old | Same-count rewiring and import target changes invisible; soft/hard counts are not artifact usage facts. |
+| Layer structure / summary `layer_index` | layer string key, then `module_count` | new-old, absent side 0 | Same-size membership changes invisible; duplicate layer names collapse by dict overwrite. |
+| Layer cycles/hotspots / summary `layer_index` | layer string, `cycles_count`, `hotspot_count` | new-old | Cycle/hotspot identity and membership invisible. |
+| Debt / summary `debt_summary` | `hotspot_count`, `isolated_count`, `total_score` | new-old; score delta rounded to 4 decimals if new value float | Does not list new/resolved hotspots or debt contributors. |
+| Global cycles, collisions, artifacts, tests, coverage, other metrics | available elsewhere in summary/reports | not compared | Global `cycle_count`, `collision_count`, skipped files, top_hotspots, action_items, density/PageRank/graph analytics and artifact sets ignored. |
+
+Every changed tracked scalar has `old/new/delta`; unchanged scalars are omitted rather than enumerated. Different cycle identities with equal count, different edge topology with equal edge count, renamed modules and changed hotspot membership with equal count yield no corresponding diff. New/removed layer is represented only by nonzero count differences; a zero-count layer's appearance can be invisible. `get(...,0)` treats missing field as zero, masking missing data and potentially manufacturing a delta. Null/non-numeric values can raise during subtraction; no schema guard. Comparison uses exact stored values for `!=`; only *delta* for float total_score is rounded to four places, so a tiny nonzero difference may report delta 0.0 while `is_empty=false`. Producer summary may have upstream rounded values; this tool does not recover precision.
+
+Classification algorithm: `is_empty=true` => UNCHANGED; otherwise positive total_score or hotspot_count => REGRESSION; else negative score/hotspot_count or negative isolated_count => IMPROVED; else UNCHANGED. A positive hotspot count overrides lower debt score (observed Contextor: +5 and -733.5 => REGRESSION). Changes only in nodes/edges/layers/cycles/collisions can produce `is_empty=false` with classification UNCHANGED. Increased isolated_count alone also yields UNCHANGED. These labels are heuristic debt classification, not general architectural regression verdict.
 
 ## HARDCODE_INVENTORY
 
-CODE_PATH_PROVED: `graph_analytics._LAYER_RULES` maps prefixes: `tests.`→tests, `contextor.ui.`→ui, `contextor.cli`→cli, `contextor.core.domain.` and `contextor.core.api.`→contract, `contextor.core.reporting_engine.` and `contextor.core.reporting_layer.`→engine, `contextor.core.graph.`, `analysis.`, `symbol_engine.`, `hotspots.`, `facts.`, `reference.`, `single_file.`, `validator.`, `context.`→runtime, `contextor.core.git.` and `contextor.repo_generator.`→adapter. Unknown/empty IDs default to adapter. Prefix order is code order; `contextor.cli` has no trailing dot and may match unintended names. No repo-specific configuration or observed policy input. This classification is built for Contextor, not arbitrary package structures: experiment `pkg.*` falls into adapter. Its consumers include graph analytics module entries, visibility classification and `compute_cached_analytics.module_layers`; other callers use those cached facts. Hardcoded seven-category hierarchy in tool is independent of directory layout. Directory layer `pkg.core`, architectural category `adapter`, and allowed dependency direction are different concepts. This is an existing Contextor-specific semantic hardcode and cannot establish a project's real architecture policy.
+No Contextor package/module names inside diff_engine. Hardcoded comparison key lists: six graph metrics, three debt, three per-layer; missing values default 0. No configurable weighting or threshold beyond sign test; score delta precision 4 is fixed. `total_score` comes from upstream debt heuristics, so its score semantics are external to this comparator. No persisted hotspot/cycle list in diff; top_hotspots in summary is capped at five by summary producer, but diff does not even compare those five. MCP-21 hardcoded category classification may affect some source reports, yet this diff consumes summary layer_index keyed by directory/top-level layer, not `_LAYER_RULES` categories directly. No claim of direct inheritance of MCP-21 policy.
 
-## SEMANTIC_FACT_OWNERSHIP
+## CROSS_TOOL_COMPARISON
 
-`module_dependency_matrix`: generator combines confirmed artifact consumer→definer relationships (weight count, call/inheritance/import dep_types) with hard import edges (import-only weight=0). It is not simply import graph; soft edges excluded. `shared_usage_clusters`: pairwise Jaccard of sets of artifact IDs consumed by each module; measures consumer similarity, not dependency direction or layer boundary. `dependency_type_breakdown`: aggregate labels from matrix, including artifact usage and hard import. `boundary_violations` dedicated: tool traverses *all* matrix sources/targets present in report, maps current IDs, reads stored `modules[name].layer`, then applies hardcoded rank; no filter for requested target. For correctly scoped layer report matrix is internal-only because `_filter_scope` discards cross-scope consumer/definer and hard edges; violations need not mean crossing target directory. If wrong/global report selected by basename, they can concern wholly unrelated modules. `module_count` is len(report modules), not validated against requested selector. Fallback uses source/target inside membership on graph hard/soft edges and calls them boundary_violations while `evidence_scope` explicitly says cross_boundary_edges_not_policy_violations; dependency_types there counts outbound hard/soft edges, unlike dedicated call/import labels. Same field names do not mean equivalent facts.
-
-`get_module_context` resolves one module and its canonical/report facts, `get_module_blast_radius` projects dependency impact from canonical state, `get_artifact_blast_radius` traces one artifact's consumers, and `analyze_layer` slices directory-scoped modules/edges/reports. These overlap in primitive graph/usage facts but have different direction/scope and no shared configured policy with this tool. No inference that one output certifies another's semantics.
-
-## REPORT_IDENTITY
-
-Lookup `<repo_basename>_<leaf>_graph_analytics.json` ignores full requested path and repository identity. Different nested layers ending in `core` and different repositories sharing basename collide; installation-wide output lookup can return another repo's report. Tool sets `layer=requested_layer`, `report_layer=leaf` without checking report scope, module IDs, module path prefix or repo identity. Existing report is selected before canonical state, so stale/historical report can override current graph. Compact IDs resolved against current registry: missing/retired IDs remain raw strings; `_resolve_cluster_ids` nevertheless sets `ids_resolved=true`, including partial/nonresolution. Matrix targets use same fallback; a raw ID may have no entry in report `modules`, silently suppressing violation. `tests/mcp/tools/test_get_layer_isolation_registry_reuse.py` proves live registry reuse and fallback selection but does not prove cross-revision ID parity.
-
-## CLUSTER_COMPLETENESS
-
-Generator's `build_jaccard_clusters` uses each consumer's set of artifact IDs, Jaccard >=0.30 pair eligibility, deterministic greedy complete-linkage assembly, minimum 2, maximum 25 per emitted cluster; oversized cluster is trimmed to 25 (dropped modules not reconsidered), and clusters with no adjacency are omitted. Each cluster carries shared_artifact_count, mean pair similarity, shared_ratio, but `shared_artifact_keys` is capped at 20 regardless of output max. No cluster-count limit in this graph-analytics generator; separate `artifact_usage_report` has MAX_CLUSTERS=30 and is a different projection. Generator stores compact IDs and full generated cluster list, but underlying algorithm omits singleton/trimmed memberships and shared keys >20. `clusters.total` in dedicated MCP response is number *stored in report*, not number of all possible similar groups or current canonical shared_usage_clusters. `max_clusters=None,compact=False` recovers all stored clusters only, not algorithmically omitted facts. Canonical state can separately hold shared_usage_clusters (same builder family), but this tool does not reuse it in graph fallback, and it ignores its freshness. Graph fallback `total=0,available=false` means cluster analysis unavailable, not zero clusters; dedicated `total=0` means stored report has none, with no explicit availability marker.
-
-## OUTPUT_FIELD_INVENTORY
-
-Dedicated: layer=request string, report_layer=leaf, data_source=report path, module_count=report key/default 0, clusters total/truncated/evidence or items, dependency_types=stored call/import/inheritance breakdown, boundary_violations total/truncated/evidence or items, optional expand only when compact truncated. No revision/availability/evidence_scope/policy provenance/ID resolution summary. Graph fallback: same top-level keys, data_source constant live_canonical_graph, module_count=matched canonical modules, clusters available=false and zero items, dependency_types hard/soft outbound counts, boundary_violations crossing-edge records with direction/type/evidence_scope. Summary fallback: raw layer_index row (typically layer, module_count, status, cycles_count, hotspot_count, computation_mode), lacks dedicated schema and ignores projection. Runtime default dedicated `pkg`: 2 modules, zero stored clusters/violations, call=1/import=1. Runtime graph `pkg.core`: 1 matched module, 2 inbound hard edges, 0 outbound. `fields=[]` produced only injector diagnostics, not `{}` in public MCP response.
-
-## OUTPUT_BUDGET
-
-Defaults 8/10 per collection, compact cap 3 with total/truncated/expand. Dedicated report JSON and full matrix-derived violations are materialized before fields projection/bounding; each selected cluster may include up to 25 module IDs and 20 artifact keys, so nested payload size is not fixed. No allow_large_output or pagination. Expand instructions `compact=false,max_*=None` recover stored lists but not omitted cluster members/keys; multiple independent collections need both max args. Summary path bypasses all limits. Global diagnostics injector adds current diagnostics to JSON unless nonempty fields, mixing historical report facts with current diagnostics; `fields=[]` triggers injector. Generic >15 KiB guard may return confirmation_required with retry suggesting narrower projection/semantic filter, but tool has no allow_large_output; cannot guarantee a complete large output through this tool. No dedicated per-response byte budgeting.
+`get_report_diff` and `get_project_architecture.reports.report_diff` read the same basename-matched JSON file. The latter wraps raw payload in report bundle metadata, availability and live overlay; the former mutates in-memory copy to bound `report_diff.layers` and may add global diagnostics. Thus same stored report, different presentation and completeness; no independent comparison. `update_file.semantic_diff` compares one module's symbol names/signatures/body fingerprints between pre/post engine artifacts and is unrelated in scope/algorithm to summary count diff. `get_live_events` gives per-revision mutation events/origin and can establish recent LIVE propagation, but is not a persisted two-summary comparison and cannot reconstruct omitted metrics. Git diff helpers or Git commit/branch identify source changes; report header Git SHA is context only and diff does not compare source patches. No equivalence of semantic coverage.
 
 ## RUNTIME_EVIDENCE
 
-DIRECT_EVIDENCE: thirteen read-only MCP calls below, no analyses. Dedicated report for `pkg` is `C:\Temp\Contextor_Repo\output\MCP16_D2_20261209_01_pkg_graph_analytics.json`. Nested `pkg.core` used graph fallback with inbound edges from main and pkg.__init__. Requested `contextor` and absolute `contextor/core` used graph fallback on production repo without mutation; narrow request took 18.8 s for contextor, indicating substantial cost but not isolated phase timing. `unknown` returned prose. Unknown fields yielded JSON error. 0 and -1 limits removed two boundary edge items, total=2/truncated=true/expand present. Report path in a different repo's output confirms global report placement, not necessarily wrong-report selection in this case.
+DIRECT_EVIDENCE: eight read-only MCP calls below. Contextor report: REGRESSION, baseline 932ef6ff... (2026-12-07), current 5571172c... (2026-12-09), hotspot +5, total_score -733.5, nodes +9, hard edges +66, soft +31, layer contextor cycles -34. Experimental report: UNCHANGED/is_empty=true for two reports generated five seconds apart with null commits. Existing timestamped summary snapshots at both sides were readable and show cited summary counts; no source/LIVE binding proven. Default/full return 2 changed layer rows; max_items=0 returns total=2/truncated=true/expand. `fields=[]` returns only current diagnostics. Missing nonexistent repo returns same no-report prose as existing repo without report. No report was modified or generated.
+
+## OUTPUT_FIELD_INVENTORY
+
+Stable current producer top-level: classification, comparison_basis, baseline, current, report_diff. Header fields are branch, commit_sha, data_source, generated_at, schema_version but producer copies whatever header dict exists; no validation. `report_diff`: metrics/debt/layers maps, is_empty boolean. Each tracked changed metric/debt/layer scalar is `{old,new,delta}`; unchanged scalar absent. Layers are reprojected to `{total,truncated,evidence|items,expand?}`; all other nested maps passed through. Missing report_diff/layers is converted to empty collection without `available=false`. `classification=UNCHANGED` can coexist with nonempty diff. `comparison_basis` is a label, not a proof of adjacent completed jobs. `allowed_fields` derives from concrete file keys, so extra/missing fields change API validation. No report path, repo identity, source generation, comparison coverage list, or reason for classification. Fields can project out classification or baseline, leaving uninterpretable deltas; no required minimal envelope.
+
+## OUTPUT_BUDGET
+
+Only changed `report_diff.layers` is bounded (default 20, compact evidence 3); sorted alphabetically before prefix selection. `total` is number of changed layer names *stored in report*, `truncated` reflects MCP presentation cut, and expand `compact=false,max_items=None` recovers all stored changed layers if payload fits. Metrics/debt maps, baseline/current, arbitrary extra report keys and global diagnostics are unbounded by this parameter. Producer persists all changed layer rows but only tracked scalar deltas; omitted semantic facts cannot be recovered via expand. All JSON is read/decoded and layer map sorted/shaped before fields projection. No allow_large_output or pagination. Global injector adds current diagnostics to default/empty fields, not narrow nonempty fields. Generic guard may return confirmation_required above threshold; without allow_large_output, large complete report may not be retrievable through this tool. Separate raw report access via project architecture may have its own budget/selection, but not a completeness guarantee here.
 
 ## PROFILER_COVERAGE
 
-`get_layer_isolation.py` has no local trace events or timers. Generic MCP wrapper has CALL_START, IMPLEMENTATION_END, DIAGNOSTICS_END, TELEMETRY_END, CALL_END/FAIL and total elapsed; this does not isolate normalization, basename lookup, read/JSON decode, hydration, registry acquisition, ID mapping, matrix traversal, hardcoded rank evaluation, cluster resolution, graph traversal, summary fallback, projection or serialization. Graph analytics generator has progress checkpoints for matrix/clusters and program start/end events, but these measure generation when an analysis runs, not this tool's report read. Dedicated, graph and summary branches have different costs and no branch-tagged profiler event. Profiler not run.
+Producer during FULL: `pipeline` emits `ANALYSIS/FULL_ANALYSIS_STAGE_COMPONENT_END` for component `global_report_write`, spanning `write_global_reports` (automatic previous summary read, diff computation/classification, multiple report serializations/writes), and broader report pipeline stages. No isolated timers for baseline lookup/read/decode, scalar/layer comparison, classification or diff serialization/persistence. Consumer `get_report_diff.py` has no local events/timers. Generic MCP wrapper emits CALL_START, IMPLEMENTATION_END, DIAGNOSTICS_END, TELEMETRY_END, CALL_END/FAIL, but does not separate lookup, read/decode, sort/bound, fields validation/projection and JSON serialization. Producer and consumer costs occur at different times; client timings below are read-only response latency, not report generation time. Profiler not run.
 
 ## AGENT_EXPERIENCE
 
-A caller cannot equate `boundary_violations` across branches or certify a dependency against real project policy from this tool. Dedicated result can be historical, may map IDs with newer registry, and has no report revision or requested-scope validation. Graph fallback clearly labels crossings as non-policy evidence but misleadingly labels source live even for snapshot; summary fallback is a different shape. Empty clusters mean different things by branch. To decide an architectural violation, an agent needs an independently specified policy and source/revision identity, not merely this field name.
+Agent can see count changes and heuristic debt label, but cannot identify which modules/edges/cycles/hotspots/artifacts changed, prove unchanged semantics, establish equal analysis coverage, or attribute changes to code versus excludes/configuration. It cannot infer model adjacency from Git SHA or `comparison_basis`. Historical report may be stale relative to LIVE. A nonempty diff with UNCHANGED classification and an empty tracked diff with source changes are both possible by code path. Decisions requiring actual regression cause need source/revision/coverage evidence beyond this output.
 
 ## RAW_RESPONSES
 
-### pkg_default
+### default
 
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg"}`  
-Client start/end: 2026-12-10T09:00:47.988Z / 2026-12-10T09:00:48.498Z; elapsed 510 ms; UTF-8 bytes 1295.
-
-```json
-{
-  "layer": "pkg",
-  "report_layer": "pkg",
-  "data_source": "C:\\Temp\\Contextor_Repo\\output\\MCP16_D2_20261209_01_pkg_graph_analytics.json",
-  "module_count": 2,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "evidence": []
-  },
-  "dependency_types": {
-    "call": 1,
-    "import": 1
-  },
-  "boundary_violations": {
-    "total": 0,
-    "truncated": false,
-    "evidence": []
-  },
-  "diagnostics_summary": {
-    "syntax_errors": {
-      "count": 1,
-      "availability": "fresh"
-    },
-    "name_collisions": {
-      "count": 0,
-      "critical": null,
-      "warning": null,
-      "info": null,
-      "availability": "fresh"
-    },
-    "cycles": {
-      "count": 0,
-      "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
-    },
-    "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
-      "availability": "fresh",
-      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
-      "runtime_execution_proven": false
-    },
-    "attention_required": true,
-    "availability": {
-      "syntax_errors": "fresh",
-      "name_collisions": "fresh",
-      "cycles": "fresh",
-      "soft_dependent_potential_cycles": "fresh"
-    }
-  },
-  "diagnostics_attention_required": true
-}
-```
-
-### pkg_full
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg","compact":false}`  
-Client start/end: 2026-12-10T09:00:48.499Z / 2026-12-10T09:00:48.852Z; elapsed 353 ms; UTF-8 bytes 1289.
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo"}`  
+Client start/end: 2026-12-10T09:16:47.284Z / 2026-12-10T09:16:47.744Z; elapsed 460 ms; UTF-8 bytes 3199.
 
 ```json
 {
-  "layer": "pkg",
-  "report_layer": "pkg",
-  "data_source": "C:\\Temp\\Contextor_Repo\\output\\MCP16_D2_20261209_01_pkg_graph_analytics.json",
-  "module_count": 2,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "items": []
+  "baseline": {
+    "branch": "main",
+    "commit_sha": "932ef6ff375069163bb03fec8232e6d9ad9c562d",
+    "data_source": "global",
+    "generated_at": "2026-12-07T13:07:56.162357",
+    "schema_version": "1.0"
   },
-  "dependency_types": {
-    "call": 1,
-    "import": 1
+  "classification": "REGRESSION",
+  "comparison_basis": "consecutive_canonical_runs",
+  "current": {
+    "branch": "main",
+    "commit_sha": "5571172c0a7aec55f7bc2fc98c551bdd1644cd58",
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:14:07.237417",
+    "schema_version": "1.0"
   },
-  "boundary_violations": {
-    "total": 0,
-    "truncated": false,
-    "items": []
-  },
-  "diagnostics_summary": {
-    "syntax_errors": {
-      "count": 1,
-      "availability": "fresh"
-    },
-    "name_collisions": {
-      "count": 0,
-      "critical": null,
-      "warning": null,
-      "info": null,
-      "availability": "fresh"
-    },
-    "cycles": {
-      "count": 0,
-      "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
-    },
-    "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
-      "availability": "fresh",
-      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
-      "runtime_execution_proven": false
-    },
-    "attention_required": true,
-    "availability": {
-      "syntax_errors": "fresh",
-      "name_collisions": "fresh",
-      "cycles": "fresh",
-      "soft_dependent_potential_cycles": "fresh"
-    }
-  },
-  "diagnostics_attention_required": true
-}
-```
-
-### pkg_unlimited
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg","compact":false,"max_clusters":null,"max_boundary_violations":null}`  
-Client start/end: 2026-12-10T09:00:48.853Z / 2026-12-10T09:00:49.175Z; elapsed 322 ms; UTF-8 bytes 1289.
-
-```json
-{
-  "layer": "pkg",
-  "report_layer": "pkg",
-  "data_source": "C:\\Temp\\Contextor_Repo\\output\\MCP16_D2_20261209_01_pkg_graph_analytics.json",
-  "module_count": 2,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "items": []
-  },
-  "dependency_types": {
-    "call": 1,
-    "import": 1
-  },
-  "boundary_violations": {
-    "total": 0,
-    "truncated": false,
-    "items": []
-  },
-  "diagnostics_summary": {
-    "syntax_errors": {
-      "count": 1,
-      "availability": "fresh"
-    },
-    "name_collisions": {
-      "count": 0,
-      "critical": null,
-      "warning": null,
-      "info": null,
-      "availability": "fresh"
-    },
-    "cycles": {
-      "count": 0,
-      "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
-    },
-    "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
-      "availability": "fresh",
-      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
-      "runtime_execution_proven": false
-    },
-    "attention_required": true,
-    "availability": {
-      "syntax_errors": "fresh",
-      "name_collisions": "fresh",
-      "cycles": "fresh",
-      "soft_dependent_potential_cycles": "fresh"
-    }
-  },
-  "diagnostics_attention_required": true
-}
-```
-
-### pkg_empty_fields
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg","fields":[]}`  
-Client start/end: 2026-12-10T09:00:49.175Z / 2026-12-10T09:00:49.542Z; elapsed 367 ms; UTF-8 bytes 900.
-
-```json
-{
-  "diagnostics_summary": {
-    "syntax_errors": {
-      "count": 1,
-      "availability": "fresh"
-    },
-    "name_collisions": {
-      "count": 0,
-      "critical": null,
-      "warning": null,
-      "info": null,
-      "availability": "fresh"
-    },
-    "cycles": {
-      "count": 0,
-      "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
-    },
-    "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
-      "availability": "fresh",
-      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
-      "runtime_execution_proven": false
-    },
-    "attention_required": true,
-    "availability": {
-      "syntax_errors": "fresh",
-      "name_collisions": "fresh",
-      "cycles": "fresh",
-      "soft_dependent_potential_cycles": "fresh"
-    }
-  },
-  "diagnostics_attention_required": true
-}
-```
-
-### pkg_narrow
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg","fields":["layer","report_layer","data_source","module_count"]}`  
-Client start/end: 2026-12-10T09:00:49.542Z / 2026-12-10T09:00:49.817Z; elapsed 275 ms; UTF-8 bytes 166.
-
-```json
-{
-  "layer": "pkg",
-  "report_layer": "pkg",
-  "data_source": "C:\\Temp\\Contextor_Repo\\output\\MCP16_D2_20261209_01_pkg_graph_analytics.json",
-  "module_count": 2
-}
-```
-
-### nested
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg.core"}`  
-Client start/end: 2026-12-10T09:00:49.817Z / 2026-12-10T09:00:50.767Z; elapsed 950 ms; UTF-8 bytes 1598.
-
-```json
-{
-  "layer": "pkg.core",
-  "report_layer": "core",
-  "data_source": "live_canonical_graph",
-  "module_count": 1,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "available": false,
-    "evidence": []
-  },
-  "dependency_types": {
-    "hard": 0,
-    "soft": 0
-  },
-  "boundary_violations": {
-    "total": 2,
-    "truncated": false,
-    "evidence_scope": "cross_boundary_edges_not_policy_violations",
-    "evidence": [
-      {
-        "from": "main",
-        "to": "pkg.core",
-        "edge_type": "hard",
-        "direction": "inbound"
+  "report_diff": {
+    "debt": {
+      "hotspot_count": {
+        "delta": 5,
+        "new": 111,
+        "old": 106
       },
-      {
-        "from": "pkg.__init__",
-        "to": "pkg.core",
-        "edge_type": "hard",
-        "direction": "inbound"
+      "total_score": {
+        "delta": -733.5,
+        "new": 446.5,
+        "old": 1180.0
       }
-    ]
+    },
+    "is_empty": false,
+    "layers": {
+      "total": 2,
+      "truncated": false,
+      "evidence": {
+        "contextor": {
+          "cycles_count": {
+            "delta": -34,
+            "new": 18,
+            "old": 52
+          },
+          "module_count": {
+            "delta": 2,
+            "new": 334,
+            "old": 332
+          }
+        },
+        "tests": {
+          "module_count": {
+            "delta": 7,
+            "new": 381,
+            "old": 374
+          }
+        }
+      }
+    },
+    "metrics": {
+      "edges_hard": {
+        "delta": 66,
+        "new": 2786,
+        "old": 2720
+      },
+      "edges_soft": {
+        "delta": 31,
+        "new": 390,
+        "old": 359
+      },
+      "edges_total": {
+        "delta": 97,
+        "new": 3176,
+        "old": 3079
+      },
+      "nodes": {
+        "delta": 9,
+        "new": 716,
+        "old": 707
+      }
+    }
   },
   "diagnostics_summary": {
     "syntax_errors": {
-      "count": 1,
+      "count": 0,
       "availability": "fresh"
     },
     "name_collisions": {
-      "count": 0,
+      "count": 30,
       "critical": null,
       "warning": null,
       "info": null,
       "availability": "fresh"
     },
     "cycles": {
-      "count": 0,
+      "count": 18,
       "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
+      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES",
+      "active_warning_count": 18,
+      "model_pass_count": 0,
+      "warning_availability": "fresh",
+      "warning_semantics": "INSTALLED_STATIC_MODEL_ACCEPTANCE_NOT_RUNTIME_SAFETY",
+      "builtin_environment_precondition": "CONVENTIONAL_BUILTINS_ASSUMED_NOT_RUNTIME_ATTESTED"
     },
     "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
+      "count": 1,
+      "components": [
+        {
+          "kind": "SOFT_DEPENDENT_POTENTIAL_CYCLE",
+          "members": [
+            "contextor.mcp.analysis_jobs",
+            "contextor.mcp.query_helpers"
+          ],
+          "soft_only_internal_edges": [
+            [
+              "contextor.mcp.query_helpers",
+              "contextor.mcp.analysis_jobs"
+            ]
+          ]
+        }
+      ],
       "availability": "fresh",
       "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
       "runtime_execution_proven": false
@@ -376,102 +205,411 @@ Client start/end: 2026-12-10T09:00:49.817Z / 2026-12-10T09:00:50.767Z; elapsed 9
 }
 ```
 
-### unknown
+### full
 
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"unknown"}`  
-Client start/end: 2026-12-10T09:00:50.767Z / 2026-12-10T09:00:51.453Z; elapsed 686 ms; UTF-8 bytes 142.
-
-```
-Layer 'unknown' has no dedicated report and is not present in the global top-level layer index. Run analyze_layer for this nested layer first.
-```
-
-### bad_fields
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg","fields":["wrong"]}`  
-Client start/end: 2026-12-10T09:00:51.454Z / 2026-12-10T09:00:51.868Z; elapsed 414 ms; UTF-8 bytes 263.
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","compact":false,"max_items":null}`  
+Client start/end: 2026-12-10T09:16:47.744Z / 2026-12-10T09:16:48.148Z; elapsed 404 ms; UTF-8 bytes 3196.
 
 ```json
 {
-  "error": "Unsupported fields for get_layer_isolation",
-  "unknown_fields": [
-    "wrong"
-  ],
-  "allowed_fields": [
-    "boundary_violations",
-    "clusters",
-    "data_source",
-    "dependency_types",
-    "layer",
-    "module_count",
-    "report_layer"
-  ]
+  "baseline": {
+    "branch": "main",
+    "commit_sha": "932ef6ff375069163bb03fec8232e6d9ad9c562d",
+    "data_source": "global",
+    "generated_at": "2026-12-07T13:07:56.162357",
+    "schema_version": "1.0"
+  },
+  "classification": "REGRESSION",
+  "comparison_basis": "consecutive_canonical_runs",
+  "current": {
+    "branch": "main",
+    "commit_sha": "5571172c0a7aec55f7bc2fc98c551bdd1644cd58",
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:14:07.237417",
+    "schema_version": "1.0"
+  },
+  "report_diff": {
+    "debt": {
+      "hotspot_count": {
+        "delta": 5,
+        "new": 111,
+        "old": 106
+      },
+      "total_score": {
+        "delta": -733.5,
+        "new": 446.5,
+        "old": 1180.0
+      }
+    },
+    "is_empty": false,
+    "layers": {
+      "total": 2,
+      "truncated": false,
+      "items": {
+        "contextor": {
+          "cycles_count": {
+            "delta": -34,
+            "new": 18,
+            "old": 52
+          },
+          "module_count": {
+            "delta": 2,
+            "new": 334,
+            "old": 332
+          }
+        },
+        "tests": {
+          "module_count": {
+            "delta": 7,
+            "new": 381,
+            "old": 374
+          }
+        }
+      }
+    },
+    "metrics": {
+      "edges_hard": {
+        "delta": 66,
+        "new": 2786,
+        "old": 2720
+      },
+      "edges_soft": {
+        "delta": 31,
+        "new": 390,
+        "old": 359
+      },
+      "edges_total": {
+        "delta": 97,
+        "new": 3176,
+        "old": 3079
+      },
+      "nodes": {
+        "delta": 9,
+        "new": 716,
+        "old": 707
+      }
+    }
+  },
+  "diagnostics_summary": {
+    "syntax_errors": {
+      "count": 0,
+      "availability": "fresh"
+    },
+    "name_collisions": {
+      "count": 30,
+      "critical": null,
+      "warning": null,
+      "info": null,
+      "availability": "fresh"
+    },
+    "cycles": {
+      "count": 18,
+      "availability": "fresh",
+      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES",
+      "active_warning_count": 18,
+      "model_pass_count": 0,
+      "warning_availability": "fresh",
+      "warning_semantics": "INSTALLED_STATIC_MODEL_ACCEPTANCE_NOT_RUNTIME_SAFETY",
+      "builtin_environment_precondition": "CONVENTIONAL_BUILTINS_ASSUMED_NOT_RUNTIME_ATTESTED"
+    },
+    "soft_dependent_potential_cycles": {
+      "count": 1,
+      "components": [
+        {
+          "kind": "SOFT_DEPENDENT_POTENTIAL_CYCLE",
+          "members": [
+            "contextor.mcp.analysis_jobs",
+            "contextor.mcp.query_helpers"
+          ],
+          "soft_only_internal_edges": [
+            [
+              "contextor.mcp.query_helpers",
+              "contextor.mcp.analysis_jobs"
+            ]
+          ]
+        }
+      ],
+      "availability": "fresh",
+      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
+      "runtime_execution_proven": false
+    },
+    "attention_required": true,
+    "availability": {
+      "syntax_errors": "fresh",
+      "name_collisions": "fresh",
+      "cycles": "fresh",
+      "soft_dependent_potential_cycles": "fresh"
+    }
+  },
+  "diagnostics_attention_required": true
 }
 ```
 
-### contextor_graph
+### zero
 
-Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","layer_name":"contextor","fields":["layer","report_layer","data_source","module_count","clusters"]}`  
-Client start/end: 2026-12-10T09:01:29.876Z / 2026-12-10T09:01:48.703Z; elapsed 18827 ms; UTF-8 bytes 225.
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","max_items":0}`  
+Client start/end: 2026-12-10T09:16:48.149Z / 2026-12-10T09:16:48.481Z; elapsed 332 ms; UTF-8 bytes 2873.
 
 ```json
 {
-  "layer": "contextor",
-  "report_layer": "contextor",
-  "data_source": "live_canonical_graph",
-  "module_count": 334,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "available": false,
-    "evidence": []
+  "baseline": {
+    "branch": "main",
+    "commit_sha": "932ef6ff375069163bb03fec8232e6d9ad9c562d",
+    "data_source": "global",
+    "generated_at": "2026-12-07T13:07:56.162357",
+    "schema_version": "1.0"
+  },
+  "classification": "REGRESSION",
+  "comparison_basis": "consecutive_canonical_runs",
+  "current": {
+    "branch": "main",
+    "commit_sha": "5571172c0a7aec55f7bc2fc98c551bdd1644cd58",
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:14:07.237417",
+    "schema_version": "1.0"
+  },
+  "report_diff": {
+    "debt": {
+      "hotspot_count": {
+        "delta": 5,
+        "new": 111,
+        "old": 106
+      },
+      "total_score": {
+        "delta": -733.5,
+        "new": 446.5,
+        "old": 1180.0
+      }
+    },
+    "is_empty": false,
+    "layers": {
+      "total": 2,
+      "truncated": true,
+      "evidence": {},
+      "expand": {
+        "compact": false,
+        "max_items": null
+      }
+    },
+    "metrics": {
+      "edges_hard": {
+        "delta": 66,
+        "new": 2786,
+        "old": 2720
+      },
+      "edges_soft": {
+        "delta": 31,
+        "new": 390,
+        "old": 359
+      },
+      "edges_total": {
+        "delta": 97,
+        "new": 3176,
+        "old": 3079
+      },
+      "nodes": {
+        "delta": 9,
+        "new": 716,
+        "old": 707
+      }
+    }
+  },
+  "diagnostics_summary": {
+    "syntax_errors": {
+      "count": 0,
+      "availability": "fresh"
+    },
+    "name_collisions": {
+      "count": 30,
+      "critical": null,
+      "warning": null,
+      "info": null,
+      "availability": "fresh"
+    },
+    "cycles": {
+      "count": 18,
+      "availability": "fresh",
+      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES",
+      "active_warning_count": 18,
+      "model_pass_count": 0,
+      "warning_availability": "fresh",
+      "warning_semantics": "INSTALLED_STATIC_MODEL_ACCEPTANCE_NOT_RUNTIME_SAFETY",
+      "builtin_environment_precondition": "CONVENTIONAL_BUILTINS_ASSUMED_NOT_RUNTIME_ATTESTED"
+    },
+    "soft_dependent_potential_cycles": {
+      "count": 1,
+      "components": [
+        {
+          "kind": "SOFT_DEPENDENT_POTENTIAL_CYCLE",
+          "members": [
+            "contextor.mcp.analysis_jobs",
+            "contextor.mcp.query_helpers"
+          ],
+          "soft_only_internal_edges": [
+            [
+              "contextor.mcp.query_helpers",
+              "contextor.mcp.analysis_jobs"
+            ]
+          ]
+        }
+      ],
+      "availability": "fresh",
+      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
+      "runtime_execution_proven": false
+    },
+    "attention_required": true,
+    "availability": {
+      "syntax_errors": "fresh",
+      "name_collisions": "fresh",
+      "cycles": "fresh",
+      "soft_dependent_potential_cycles": "fresh"
+    }
+  },
+  "diagnostics_attention_required": true
+}
+```
+
+### empty_fields
+
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","fields":[]}`  
+Client start/end: 2026-12-10T09:16:48.481Z / 2026-12-10T09:16:49.223Z; elapsed 742 ms; UTF-8 bytes 1552.
+
+```json
+{
+  "diagnostics_summary": {
+    "syntax_errors": {
+      "count": 0,
+      "availability": "fresh"
+    },
+    "name_collisions": {
+      "count": 30,
+      "critical": null,
+      "warning": null,
+      "info": null,
+      "availability": "fresh"
+    },
+    "cycles": {
+      "count": 18,
+      "availability": "fresh",
+      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES",
+      "active_warning_count": 18,
+      "model_pass_count": 0,
+      "warning_availability": "fresh",
+      "warning_semantics": "INSTALLED_STATIC_MODEL_ACCEPTANCE_NOT_RUNTIME_SAFETY",
+      "builtin_environment_precondition": "CONVENTIONAL_BUILTINS_ASSUMED_NOT_RUNTIME_ATTESTED"
+    },
+    "soft_dependent_potential_cycles": {
+      "count": 1,
+      "components": [
+        {
+          "kind": "SOFT_DEPENDENT_POTENTIAL_CYCLE",
+          "members": [
+            "contextor.mcp.analysis_jobs",
+            "contextor.mcp.query_helpers"
+          ],
+          "soft_only_internal_edges": [
+            [
+              "contextor.mcp.query_helpers",
+              "contextor.mcp.analysis_jobs"
+            ]
+          ]
+        }
+      ],
+      "availability": "fresh",
+      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
+      "runtime_execution_proven": false
+    },
+    "attention_required": true,
+    "availability": {
+      "syntax_errors": "fresh",
+      "name_collisions": "fresh",
+      "cycles": "fresh",
+      "soft_dependent_potential_cycles": "fresh"
+    }
+  },
+  "diagnostics_attention_required": true
+}
+```
+
+### narrow
+
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","fields":["classification","comparison_basis","baseline","current"]}`  
+Client start/end: 2026-12-10T09:16:49.223Z / 2026-12-10T09:16:49.508Z; elapsed 285 ms; UTF-8 bytes 511.
+
+```json
+{
+  "classification": "REGRESSION",
+  "comparison_basis": "consecutive_canonical_runs",
+  "baseline": {
+    "branch": "main",
+    "commit_sha": "932ef6ff375069163bb03fec8232e6d9ad9c562d",
+    "data_source": "global",
+    "generated_at": "2026-12-07T13:07:56.162357",
+    "schema_version": "1.0"
+  },
+  "current": {
+    "branch": "main",
+    "commit_sha": "5571172c0a7aec55f7bc2fc98c551bdd1644cd58",
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:14:07.237417",
+    "schema_version": "1.0"
   }
 }
 ```
 
-### contextor_absolute
+### bad_fields
 
-Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","layer_name":"C:\\Temp\\Contextor_Repo\\contextor\\core","fields":["layer","report_layer","data_source","module_count"]}`  
-Client start/end: 2026-12-10T09:01:48.704Z / 2026-12-10T09:01:49.248Z; elapsed 544 ms; UTF-8 bytes 121.
+Arguments: `{"repo_path":"C:\\Temp\\Contextor_Repo","fields":["unknown"]}`  
+Client start/end: 2026-12-10T09:16:49.508Z / 2026-12-10T09:16:49.777Z; elapsed 269 ms; UTF-8 bytes 218.
 
 ```json
 {
-  "layer": "contextor.core",
-  "report_layer": "core",
-  "data_source": "live_canonical_graph",
-  "module_count": 259
+  "error": "Unsupported fields for get_report_diff",
+  "unknown_fields": [
+    "unknown"
+  ],
+  "allowed_fields": [
+    "baseline",
+    "classification",
+    "comparison_basis",
+    "current",
+    "report_diff"
+  ]
 }
 ```
 
-### nested_zero
+### experimental
 
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg.core","max_clusters":0,"max_boundary_violations":0}`  
-Client start/end: 2026-12-10T09:02:18.709Z / 2026-12-10T09:02:19.409Z; elapsed 700 ms; UTF-8 bytes 1416.
+Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01"}`  
+Client start/end: 2026-12-10T09:16:49.778Z / 2026-12-10T09:16:50.095Z; elapsed 317 ms; UTF-8 bytes 1496.
 
 ```json
 {
-  "layer": "pkg.core",
-  "report_layer": "core",
-  "data_source": "live_canonical_graph",
-  "module_count": 1,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "available": false,
-    "evidence": []
+  "baseline": {
+    "branch": null,
+    "commit_sha": null,
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:47:42.387940",
+    "schema_version": "1.0"
   },
-  "dependency_types": {
-    "hard": 0,
-    "soft": 0
+  "classification": "UNCHANGED",
+  "comparison_basis": "consecutive_canonical_runs",
+  "current": {
+    "branch": null,
+    "commit_sha": null,
+    "data_source": "global",
+    "generated_at": "2026-12-09T01:47:47.572622",
+    "schema_version": "1.0"
   },
-  "boundary_violations": {
-    "total": 2,
-    "truncated": true,
-    "evidence_scope": "cross_boundary_edges_not_policy_violations",
-    "evidence": [],
-    "expand": {
-      "compact": false,
-      "max_boundary_violations": null
-    }
+  "report_diff": {
+    "debt": {},
+    "is_empty": true,
+    "layers": {
+      "total": 0,
+      "truncated": false,
+      "evidence": {}
+    },
+    "metrics": {}
   },
   "diagnostics_summary": {
     "syntax_errors": {
@@ -509,85 +647,18 @@ Client start/end: 2026-12-10T09:02:18.709Z / 2026-12-10T09:02:19.409Z; elapsed 7
 }
 ```
 
-### nested_negative
+### missing
 
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"pkg.core","max_clusters":-1,"max_boundary_violations":-1}`  
-Client start/end: 2026-12-10T09:02:19.410Z / 2026-12-10T09:02:19.912Z; elapsed 502 ms; UTF-8 bytes 1416.
-
-```json
-{
-  "layer": "pkg.core",
-  "report_layer": "core",
-  "data_source": "live_canonical_graph",
-  "module_count": 1,
-  "clusters": {
-    "total": 0,
-    "truncated": false,
-    "available": false,
-    "evidence": []
-  },
-  "dependency_types": {
-    "hard": 0,
-    "soft": 0
-  },
-  "boundary_violations": {
-    "total": 2,
-    "truncated": true,
-    "evidence_scope": "cross_boundary_edges_not_policy_violations",
-    "evidence": [],
-    "expand": {
-      "compact": false,
-      "max_boundary_violations": null
-    }
-  },
-  "diagnostics_summary": {
-    "syntax_errors": {
-      "count": 1,
-      "availability": "fresh"
-    },
-    "name_collisions": {
-      "count": 0,
-      "critical": null,
-      "warning": null,
-      "info": null,
-      "availability": "fresh"
-    },
-    "cycles": {
-      "count": 0,
-      "availability": "fresh",
-      "count_semantics": "DFS_BACK_EDGE_PATHS_DEDUP_ROTATION_NOT_ALL_SIMPLE_CYCLES"
-    },
-    "soft_dependent_potential_cycles": {
-      "count": 0,
-      "components": [],
-      "availability": "fresh",
-      "evidence_scope": "RESTRICTED_HARD_UNION_SOFT_IMPORT_GRAPH_POTENTIAL_ONLY",
-      "runtime_execution_proven": false
-    },
-    "attention_required": true,
-    "availability": {
-      "syntax_errors": "fresh",
-      "name_collisions": "fresh",
-      "cycles": "fresh",
-      "soft_dependent_potential_cycles": "fresh"
-    }
-  },
-  "diagnostics_attention_required": true
-}
-```
-
-### outside
-
-Arguments: `{"repo_path":"C:\\Temp\\MCP16_D2_20261209_01","layer_name":"C:\\Temp\\Contextor_Repo\\contextor"}`  
-Client start/end: 2026-12-10T09:02:19.913Z / 2026-12-10T09:02:20.068Z; elapsed 155 ms; UTF-8 bytes 79.
+Arguments: `{"repo_path":"C:\\Temp\\MCP22_NONEXISTENT"}`  
+Client start/end: 2026-12-10T09:16:50.095Z / 2026-12-10T09:16:50.438Z; elapsed 343 ms; UTF-8 bytes 149.
 
 ```
-Error: Layer path 'C:\Temp\Contextor_Repo\contextor' is outside the repository.
+No diff report found for 'MCP22_NONEXISTENT'. Run analyze_project at least twice (on different commits or code states) to generate a regression diff.
 ```
 
 ## UNKNOWN
 
-No runtime summary-fallback witness without modifying reports/state; code path establishes behavior. No runtime wrong-report collision witness; code establishes collision possibility. Exact current provenance/revision of experimental graph engine is not exposed by this response, so snapshot provenance is not asserted from label. Private storage not accessed. Exact status of each report's source revision is not recorded here. No tests run.
+No runtime witness of missing/corrupt/incomplete report without modifying reports; code paths establish outcomes. No runtime first-run, concurrent write, partial write or schema-change experiment. Report-to-current-LIVE binding and excludes of either historical side unknown. No tests run.
 
 ## FILES_CHANGED
 

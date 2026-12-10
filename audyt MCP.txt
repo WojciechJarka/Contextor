@@ -520,3 +520,285 @@ i projekcji raportowych.
 Nie zatwierdzono jeszcze projektu rozwiązania.
 
 === END MCP-21 ===
+
+=== MCP-22 — get_report_diff ===
+Data: 2026-12-10
+Status: DISCOVERY COMPLETE
+Evidence: MCP-22-D1 + niezależny odczyt
+diff_engine.py, io_manager.py i get_report_diff.py
+przez audytora.
+
+22.01 FIX — Brak wiarygodnej tożsamości baseline
+_automatic_report_diff pobiera poprzedni summary
+na podstawie repo basename.
+Nie weryfikuje tożsamości repozytorium.
+Powiązać z MCP-01/17/18/21.
+
+22.02 FIX — Brak powiązania generacji modelu
+baseline/current zawierają report_header,
+ale nie canonical revision, state_id,
+repo_id ani analysis job ID.
+Git commit nie identyfikuje stanu workspace
+ani kompletnej generacji modelu.
+
+22.03 FIX — Nieudowodniona ciągłość porównania
+comparison_basis="consecutive_canonical_runs"
+jest stałą tekstową.
+Porównywane są poprzedni dostępny summary
+i aktualny summary w RAM, niekoniecznie
+dwie kolejne zakończone analizy.
+
+22.04 FIX — Brak kontroli porównywalności zakresu
+Zmiana excludes, parse coverage lub zakresu
+analizy może zmienić metryki bez zmiany kodu.
+Brak rozróżnienia regresji od zmiany
+zakresu obserwacji.
+
+22.05 REVIEW — Brak kontroli porównywalności schematów
+Brak sprawdzania schema_version
+i wersji producentów metryk.
+Różne definicje tych samych pól mogą
+prowadzić do nieporównywalnych wyników.
+Nie potwierdzono konkretnego przypadku runtime.
+
+22.06 FIX — Niespójność generacji raportów
+write_global_reports zapisuje diff przed summary.
+Atomic write pojedynczych plików nie zapewnia
+atomowości całego zestawu.
+Awaria może pozostawić raporty różnych generacji.
+Powiązać ze wspólnym problemem report persistence.
+
+22.07 FIX — Pozostawienie starego report_diff
+Brak poprzedniego summary lub błąd jego odczytu
+powoduje brak nowego automatycznego diff.
+Poprzedni diff nie jest wtedy usuwany
+ani oznaczany jako nieaktualny.
+
+22.08 REVIEW — Alternatywny supplied diff_report
+Jawnie przekazany diff_report omija
+_automatic_report_diff.
+Zweryfikować jego producentów i kontrakt
+tożsamości przed konsolidacją.
+Nie ustalono błędnego użycia runtime.
+
+22.09 FIX — Brak danych interpretowany jako zero
+diff_reports stosuje get(key,0).
+Brak metryki może zostać zinterpretowany
+jako rzeczywista wartość 0 i wygenerować
+pozorną zmianę.
+Brak walidacji typów i kompletności.
+
+22.10 FIX — Brak raportu interpretowany jako pusta kolekcja
+get_report_diff domyślnie przyjmuje pusty
+report_diff i layers.
+Brak wiedzy może zostać zaprezentowany
+jako zero zmienionych warstw.
+
+22.11 REFINE — Niepełny zakres porównania
+diff_reports porównuje wyłącznie:
+6 metryk grafowych,
+3 metryki debt,
+3 metryki per layer.
+Nie jest pełnym diffem architektonicznym.
+Jawnie określić coverage.
+
+22.12 EXTEND — Brak porównania tożsamości modułów
+Zmiany nodes wykrywane liczbowo.
+Rename i zastąpienie modułu innym
+przy tej samej liczbie są niewidoczne.
+Brak identyfikatorów dodanych/usuniętych modułów.
+
+22.13 EXTEND — Brak porównania topologii
+Zmiany krawędzi przy zachowaniu liczników
+i porównywanych stopni maksymalnych
+mogą być niewidoczne.
+Brak tożsamości zmienionych zależności.
+
+22.14 EXTEND — Brak porównania składu warstw
+layer_index porównywany po nazwie warstwy
+oraz module_count/cycles_count/hotspot_count.
+Brak tożsamości członków.
+Powtórzone nazwy nadpisują się w dict.
+Pojawienie się warstwy z zerowymi licznikami
+może pozostać niewidoczne.
+
+22.15 EXTEND — Brak tożsamości cykli
+Porównywane tylko cycles_count per layer.
+Zastąpienie cyklu innym przy tym samym
+liczniku nie zostaje wykryte.
+Global cycle_count nie jest porównywany.
+
+22.16 FIX — Niezgodność dokumentacji hotspotów
+Dokumentacja deklaruje listy nowych
+i rozwiązanych hotspotów.
+Implementacja porównuje wyłącznie
+hotspot_count.
+Brak identyfikatorów i przyczyn zmian.
+max_items nie ogranicza hotspotów,
+ponieważ takich list nie ma.
+
+22.17 EXTEND — Pominięte rodziny faktów
+Brak porównania kolizji, artefaktów,
+coverage, syntax diagnostics, lineage
+oraz pozostałych rodzin semantycznych.
+Nie oznacza obowiązku materializacji
+wszystkich rodzin w każdym outpucie.
+Zakres porównania powinien być jawny.
+
+22.18 REVIEW — Heurystyka detect_regression
+REGRESSION gdy dodatni total_score_delta
+lub hotspot_delta.
+IMPROVED przy odpowiednich ujemnych zmianach.
+Wzrost hotspot_count ma pierwszeństwo
+przed spadkiem total_score.
+Nie jest to dowód ogólnej regresji architektury.
+Ustalić rzeczywiste znaczenie klasyfikacji.
+
+22.19 REFINE — Niejednoznaczne UNCHANGED
+classification=UNCHANGED może współistnieć
+z report_diff.is_empty=false.
+Zmiany grafu lub warstw bez zmian wybranych
+metryk debt nie wpływają na klasyfikację.
+Wzrost isolated_count samodzielnie również
+nie powoduje REGRESSION.
+Rozróżnić brak zmian metryk,
+brak zmian debt i brak oceny regresji.
+
+22.20 REVIEW — Zaokrąglenie przed klasyfikacją
+Dla float delta total_score jest zaokrąglana
+do 4 miejsc przed detect_regression.
+Możliwa niezerowa różnica old/new,
+delta=0.0 i is_empty=false.
+Oddzielić precyzję obliczeń od prezentacji.
+
+22.21 REVIEW — Redundancja projekcji report_diff
+get_project_architecture oraz get_report_diff
+odczytują ten sam utrwalony raport.
+Nie są niezależnymi producentami diff.
+Rozważyć wspólny kontrakt projekcji
+po zakończeniu inventory narzędzi.
+Nie utożsamiać z update_file.semantic_diff,
+get_live_events ani Git diff.
+
+22.22 UNIFY — Niestabilna biblioteka pól
+allowed_fields wynika z kluczy konkretnego JSON.
+Brakujące i dodatkowe pola zmieniają
+publiczny kontrakt walidacji.
+Wymagana wspólna kanoniczna definicja pól.
+
+22.23 UNIFY — Arbitralne ograniczenia transmisji
+max_items=20, compact evidence=3.
+Ujemne wartości interpretowane jako zero.
+Ograniczenie obejmuje tylko layers.
+Sortowanie alfabetyczne przed obcięciem.
+Ujednolicić zgodnie ze wspólnym kontraktem
+budżetu rozmiaru.
+
+22.24 FIX — Niepełna ochrona rozmiaru
+Brak pagination i allow_large_output.
+Expand odzyskuje wyłącznie zapisane fakty.
+Brak gwarancji kompletnego transferu
+dużego raportu.
+Niepuste fields mogą ominąć globalny guard.
+
+22.25 REFINE — Późna projekcja
+Pełny odczyt JSON, sortowanie i materializacja
+layers przed walidacją i fields projection.
+Wąski output nie oznacza wąskiej operacji.
+
+22.26 UNIFY — Bieżąca diagnostyka w historycznym diff
+Global injector dołącza aktualne fakty
+bez powiązania z baseline/current.
+fields=[] zwraca samą diagnostykę.
+Zgodnie ze wspólnym kontraktem globalna
+diagnostyka domyślnie wyłączona.
+
+22.27 UNIFY — Niejednoznaczne błędy
+Brak weryfikacji istnienia repozytorium.
+Brak raportu i brak repo mają tę samą
+odpowiedź prose.
+Niejednolita obsługa błędów odczytu,
+niepoprawnej struktury i unknown fields.
+Fallback nie powinien automatycznie
+zalecać kosztownego FULL bez ustalenia przyczyny.
+
+22.28 EXTEND — Brak provenance i coverage
+Brak report path, rewizji, tożsamości
+generacji, workspace fingerprint,
+zakresu porównania i uzasadnienia classification.
+Fields może ukryć informacje konieczne
+do poprawnej interpretacji wyniku.
+
+22.29 EXTEND — Profiler
+Oddzielić produkcję raportu od odczytu MCP.
+
+Producent:
+baseline lookup/read/decode,
+comparison input validation,
+metric/layer comparison,
+classification,
+serialization,
+report persistence.
+
+Konsument:
+report lookup/read/decode,
+collection shaping,
+field validation/projection,
+serialization,
+diagnostics i output budgeting.
+
+Obecny global_report_write obejmuje
+wiele raportów i nie izoluje kosztu diff.
+Uwzględnić overhead profilera.
+
+RUNTIME EVIDENCE:
+8 odpowiedzi read-only.
+Wszystkie rozmiary UTF-8 zweryfikowane
+programowo przez audytora.
+
+Default: 3199 B / 460 ms.
+Bez diagnostyki: 1649 B.
+Full: 3196 B / 404 ms.
+Bez diagnostyki: 1646 B.
+max_items=0: 2873 B / 332 ms.
+Bez diagnostyki: 1323 B.
+fields=[]: 1552 B / 742 ms.
+Narrow: 511 B / 285 ms.
+Bad fields: 218 B / 269 ms.
+Experimental: 1496 B / 317 ms.
+Bez diagnostyki: 598 B.
+Missing repo: 149 B / 343 ms.
+
+Czasy klienta nie są pomiarami atomowymi
+ani benchmarkiem.
+
+Rzeczywisty report Contextora:
+nodes: 707 -> 716.
+hotspot_count: 106 -> 111.
+total_score: 1180 -> 446.5.
+contextor.cycles_count: 52 -> 18.
+classification: REGRESSION.
+
+Jest to dowód zastosowania heurystyki,
+nie dowód rzeczywistej regresji projektu.
+
+UNKNOWN:
+Brak runtime witness uszkodzonego raportu,
+awarii pomiędzy zapisami i współbieżnego zapisu.
+Brak runtime witness zmiany schematu.
+Nieustalone excludes obu historycznych generacji.
+Niepotwierdzona zgodność raportów z aktualnym LIVE.
+Nie uruchamiano testów ani profilera.
+
+AUDITOR CONCLUSION:
+get_report_diff jest obecnie porównaniem
+wybranych metryk dwóch summary,
+a nie pełnym porównaniem modeli architektonicznych.
+
+Zachować użyteczność porównania metryk.
+Nie przedstawiać go jako kompletnej oceny
+zmiany semantycznej lub regresji architektury.
+
+Nie zatwierdzono jeszcze projektu rozwiązania.
+
+=== END MCP-22 ===
