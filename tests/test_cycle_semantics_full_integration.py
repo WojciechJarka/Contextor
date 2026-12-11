@@ -20,7 +20,7 @@ from contextor.core.cycle_semantics.materialization import materialize_cycle_sem
 from contextor.core.errors import AnalysisCancelled
 from contextor.core.live_state.hydration import hydrate_repository_engine
 from contextor.core.live_state.store import read_metadata
-from contextor.core.paths import repo_cache_dir
+from contextor.core.paths import current_report_dir, repo_cache_dir, report_io_path, report_scope_dir
 from contextor.core.symbol_engine.indexer import index_repository
 
 
@@ -291,30 +291,30 @@ def test_d3_full_cancellation_not_swallowed(pair_repo, monkeypatch) -> None:
 
 def test_d3_report_contract_unchanged(pair_repo) -> None:
     state, result = _run_full(pair_repo)
-    output = pair_repo.parent / "output"
-    reports = sorted(output.rglob("*.json"))
+    output = report_io_path(current_report_dir(pair_repo))
+    reports = sorted(report_io_path(report_scope_dir(pair_repo)).rglob("*.json"))
     assert reports
     assert state.cycles_state == "fresh" and state.cycles
     assert result.cycles == state.cycles
     legacy_reports = [
         report for report in reports
-        if not report.name.endswith("_cycle_semantics.json")
+        if report.name != "cycle_semantics.json"
     ]
     assert legacy_reports
     assert all(
         "cycle_semantics" not in report.read_text(encoding="utf-8")
         for report in legacy_reports
     )
-    assert (output / "repo_cycle_semantics.json").is_file()
-    assert (output / "repo_structure.json").is_file()
-    assert (output / "repo_name_collisions.json").is_file()
-    assert (output / "repo_summary.json").is_file()
+    assert (output / "cycle_semantics.json").is_file()
+    assert (output / "structure.json").is_file()
+    assert (output / "name_collisions.json").is_file()
+    assert (output / "summary.json").is_file()
 
 
 def _semantic_report_paths(root: Path) -> tuple[Path, Path]:
-    output = root.parent / "output"
-    canonical = output / "repo_cycle_semantics.json"
-    dated = list(output.glob("repo_*/repo_cycle_semantics.json"))
+    canonical = report_io_path(current_report_dir(root) / "cycle_semantics.json")
+    snapshots = report_io_path(report_scope_dir(root) / "snapshots")
+    dated = sorted(snapshots.glob("*/cycle_semantics.json"))
     assert len(dated) == 1
     return canonical, dated[0]
 
@@ -412,7 +412,7 @@ def test_d4a_optional_report_projection_failure(pair_repo, monkeypatch) -> None:
     assert report["status"] == "projection_unavailable"
     assert report["projection"] is None
     assert report["semantic_evidence"]["available"] is True
-    assert (pair_repo.parent / "output" / "repo_structure.json").is_file()
+    assert report_io_path(current_report_dir(pair_repo) / "structure.json").is_file()
 
 
 def test_d4a_optional_report_write_failure_preserves_legacy_reports(
@@ -421,18 +421,22 @@ def test_d4a_optional_report_write_failure_preserves_legacy_reports(
     import contextor.core.reporting_engine.io_manager as io_manager
 
     original = io_manager.save_json
+    failed_paths = []
 
     def fail_semantic_only(data, path, **kwargs):
-        if str(path).endswith("_cycle_semantics.json"):
+        if Path(path).name == "cycle_semantics.json":
+            failed_paths.append(Path(path))
             raise OSError("synthetic semantic report write failure")
         return original(data, path, **kwargs)
 
     monkeypatch.setattr(io_manager, "save_json", fail_semantic_only)
     state, result = _run_full(pair_repo)
-    output = pair_repo.parent / "output"
+    output = report_io_path(current_report_dir(pair_repo))
     assert state.cycles_state == "fresh" and state.cycles
     assert state.cycle_semantics_state == "fresh"
     assert result.cycles == state.cycles
-    assert (output / "repo_structure.json").is_file()
-    assert (output / "repo_summary.json").is_file()
-    assert not (output / "repo_cycle_semantics.json").exists()
+    assert (output / "structure.json").is_file()
+    assert (output / "summary.json").is_file()
+    assert not (output / "cycle_semantics.json").exists()
+    assert failed_paths
+    assert failed_paths[0].name == "cycle_semantics.json"

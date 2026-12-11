@@ -1,270 +1,254 @@
-# R01-I2-I1F3-I1 — CLI and profiler report path migration
+# R01-FINAL-F1 — test contract and fixture corrections
 
-## CLI_OUTPUT_AUTHORITY
+## FIXTURE_CONTRACT_CORRECTIONS
 
-CODE_PATH_PROVED: `cli.main` prints `repository_output_dir(root)` after `run_full_analysis_exclusive`, preserving the existing `--quiet`, return codes, cancellation, facade calls, and `owner="cli_analysis"`. The status line names the selected repository namespace.
+- DIRECT_EVIDENCE: `test_get_layer_isolation_registry_reuse.py` now creates the requested layer directory and all three `get_canonical_report` mocks accept keyword arguments. Existing exact payload parity, engine and registry call assertions remain.
+- DIRECT_EVIDENCE: cycle FULL integration tests now locate current and snapshot reports through `current_report_dir`, `report_scope_dir`, and `report_io_path`. Their report-name expectations match the repository-scoped layout. The synthetic semantic-report write failure targets `cycle_semantics.json` and records the intercepted path.
+- DIRECT_EVIDENCE: layer state-only test registers an isolated repository and supplies compact and bound report objects to the mocked binding boundary. Full engine hydration remains prohibited by its existing assertion.
 
-## CLI_EXPLICIT_OUTPUT_BASE
+## PRESERVED_SEMANTIC_ASSERTIONS
 
-CODE_PATH_PROVED: `--output` still sets `CONTEXTOR_OUTPUT_DIR`; `repository_output_dir(root)` resolves below that base. A real isolated `sample_repo` analysis verifies the printed namespace and current FULL summary location. `--quiet` still writes the report while suppressing the status line.
+- CODE_PATH_PROVED: cycle semantics, freshness, source fingerprint, publication binding, and materialization assertions were not edited. The layer test now asserts one binding invocation with the compact object and verifies the bound object reaches the layer pipeline.
+- CODE_PATH_PROVED: the module-scope package reference parity fixture retains its FULL, incremental, and parity operations. Process pool configuration was not changed.
 
-## PROFILER_REPORT_LOOKUP
+## MODULE_SCOPE_STORAGE_ISOLATION
 
-CODE_PATH_PROVED: `reports.summary` resolves only `current_report_dir(root) / "summary.json"`, adapts it with `report_io_path`, checks containment after resolution, then reads bytes and decodes JSON. No basename lookup, glob, legacy path, or snapshot fallback remains.
-
-## PROFILER_REPOSITORY_ISOLATION
-
-CONTRACT_PROVED: equal repository basenames with distinct identities return distinct summary byte counts and JSON root types from their respective current FULL paths.
-
-## LEGACY_AND_SNAPSHOT_REFUSAL
-
-CONTRACT_PROVED: with only a legacy global summary and a snapshot present, the probe returns `summary_report_unavailable` and does not create current FULL.
-
-## READ_ONLY_IDENTITY_LOOKUP
-
-CONTRACT_PROVED: probing an unregistered repository returns unavailable; repository identity metadata and output root remain absent. The probe does not register a repository.
-
-## LONG_PATH_LOOKUP
-
-CONTRACT_PROVED: an isolated output base producing a logical summary path longer than 260 characters is written and read through `report_io_path`.
-
-## PRESERVED_PROFILER_CONTRACT
-
-CONTRACT_PROVED: preset names remain `resolve_path`, `read_bytes`, `json_decode`; successful output remains byte count, JSON root type, `data_source="historical_report"`, and `live_binding_verified=False`. Missing and invalid JSON statuses remain. No report payload appears in the probe response. Existing atomic recorder, runner, registry, and other scope tests passed.
-
-DIRECT_EVIDENCE: `contextor/mcp/docs/contextor_profile_analysis.json` calls the source an existing historical report and states that this does not prove current canonical identity; it does not prescribe basename lookup or the global output directory.
+- DIRECT_EVIDENCE: the module-scope fixture now sets cache, state, output, and registry roots inside its `tmp_path_factory` parent and patches registry/private-storage resolver hooks only within `pytest.MonkeyPatch.context()`. Global autouse fixtures and production storage routing remain unchanged.
 
 ## TEST_RESULTS
 
-`.venv/Scripts/python.exe -m pytest tests/test_cli_report_paths.py tests/test_atomic_profiler_scopes.py tests/test_atomic_profiler.py tests/test_profile_worker.py tests/test_report_paths.py -q`: 74 passed, 1 skipped in 6.31 s. The existing skip is the non-Windows path syntax test in `tests/test_report_paths.py`. `git diff --check` on tracked changes and `git diff --no-index --check` on the new test file passed; Git emitted only line-ending conversion notices.
+- `.venv/Scripts/python.exe -m pytest tests/mcp/tools/test_get_layer_isolation_registry_reuse.py tests/test_cycle_semantics_full_integration.py tests/test_layer_state_only_hydration.py tests/test_package_reference_detail_parity.py -q --tb=long`: **46 passed in 24.33s**.
+- `git diff --check` on all four changed test files: passed. Git emitted line-ending conversion notices only.
 
-## REMAINING_LIMITATIONS
+## REMAINING_FAILURES
 
-The profiler reports historical data and does not attest a live canonical state. The CLI tests permit analysis exit status 0 or 1 but require actual current FULL summary files. No production FULL, backend restart, staging, commit, or push was performed.
+NONE in the requested focused set. The full pytest suite was not run.
 
 ## FILES_CHANGED
 
-- `contextor/cli.py`
-- `contextor/core/profiling/scopes/reports.py`
-- `tests/test_atomic_profiler_scopes.py`
-- `tests/test_cli_report_paths.py`
+- `tests/mcp/tools/test_get_layer_isolation_registry_reuse.py`
+- `tests/test_cycle_semantics_full_integration.py`
+- `tests/test_layer_state_only_hydration.py`
+- `tests/test_package_reference_detail_parity.py`
 
 ## EXACT_DIFFS / FULL_DIFF
 
 ```diff
-diff --git a/contextor/cli.py b/contextor/cli.py
-index 7a9a8fe..25f33cc 100644
---- a/contextor/cli.py
-+++ b/contextor/cli.py
-@@ -15,7 +15,7 @@ from pathlib import Path
- from contextor.core.analysis.full_analysis_coordinator import run_full_analysis_exclusive
- from contextor.core.api.facade import ContextorFacade
- from contextor.core.errors import AnalysisCancelled
--from contextor.core.paths import output_dir
-+from contextor.core.paths import repository_output_dir
+diff --git a/tests/mcp/tools/test_get_layer_isolation_registry_reuse.py b/tests/mcp/tools/test_get_layer_isolation_registry_reuse.py
+index 19818c9..63cb74f 100644
+--- a/tests/mcp/tools/test_get_layer_isolation_registry_reuse.py
++++ b/tests/mcp/tools/test_get_layer_isolation_registry_reuse.py
+@@ -31,6 +31,7 @@ class _Registry:
  
- __version__ = "1.0.4"
  
-@@ -51,7 +51,10 @@ def _build_parser() -> argparse.ArgumentParser:
-     parser.add_argument(
-         "--output",
-         metavar="DIR",
--        help="Directory to write reports into (default: the Contextor output directory).",
-+        help=(
-+            "Base directory for repository-scoped reports "
-+            "(default: the Contextor output directory)."
-+        ),
+ def _report(tmp_path):
++    (tmp_path / "layer").mkdir()
+     report = tmp_path / "repo_layer_graph_analytics.json"
+     report.write_text(
+         json.dumps(
+@@ -80,7 +81,7 @@ def test_dedicated_report_reuses_fresh_live_registry_with_exact_payload_parity(
+     monkeypatch.setattr(
+         layer_isolation_module.report_helpers,
+         "get_canonical_report",
+-        lambda _root, _filename: report,
++        lambda _root, _filename, **kwargs: report,
      )
+     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
+     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", lambda _root: None)
+@@ -141,7 +142,7 @@ def test_dedicated_report_falls_back_when_live_registry_is_not_usable(
+         calls["registries"] += 1
+         return fallback
  
-     parser.add_argument(
-@@ -117,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
-         return 130
+-    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename: report)
++    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename, **kwargs: report)
+     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", get_engine)
+     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
  
-     if not args.quiet:
--        print(f"[INFO] Reports written to: {output_dir()}")
-+        print(f"[INFO] Reports written to: {repository_output_dir(root)}")
+@@ -167,7 +168,7 @@ def test_dedicated_report_falls_back_when_live_acquisition_is_unavailable(
+         calls["registries"] += 1
+         return fallback
  
-     for error in errors:
-         print(f"[{error.kind}] {error.message}")
-diff --git a/contextor/core/profiling/scopes/reports.py b/contextor/core/profiling/scopes/reports.py
-index 5a81e57..fab1a36 100644
---- a/contextor/core/profiling/scopes/reports.py
-+++ b/contextor/core/profiling/scopes/reports.py
-@@ -3,16 +3,23 @@
- import json
- from pathlib import Path
+-    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename: report)
++    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename, **kwargs: report)
+     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", get_engine)
+     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
  
--from contextor.core.paths import output_dir
-+from contextor.core.paths import current_report_dir, report_io_path
-+from contextor.core.repository_identity import RepositoryIdentityError
- 
- PRESETS = ("resolve_path", "read_bytes", "json_decode")
- 
- 
- def run_scope(root: Path, recorder) -> dict[str, object]:
-     with recorder.span("resolve_path"):
--        base = output_dir().resolve()
--        path = base / f"{root.name}_summary.json"
--        if path.name != f"{root.name}_summary.json" or path.resolve().parent != base or not path.is_file():
-+        try:
-+            directory = current_report_dir(root)
-+            path = report_io_path(directory / "summary.json")
-+            if (
-+                not path.is_file()
-+                or path.resolve().parent != report_io_path(directory).resolve()
-+            ):
-+                return {"status": "unavailable", "reason": "summary_report_unavailable"}
-+        except (RepositoryIdentityError, OSError, RuntimeError):
-             return {"status": "unavailable", "reason": "summary_report_unavailable"}
-     try:
-         with recorder.span("read_bytes"):
-diff --git a/tests/test_atomic_profiler_scopes.py b/tests/test_atomic_profiler_scopes.py
-index 916a0c1..8f4d18c 100644
---- a/tests/test_atomic_profiler_scopes.py
-+++ b/tests/test_atomic_profiler_scopes.py
-@@ -7,6 +7,15 @@ import pytest
- from contextor.core.profiling.atomic import AtomicRecorder
- from contextor.core.profiling.scopes import reports, live_ipc, snapshot_metadata
- from contextor.core.live_state.store import LiveStateMetadata
-+from contextor.core.paths import (
-+    atomic_write,
-+    current_report_dir,
-+    new_report_run_id,
-+    output_dir,
-+    report_io_path,
-+    snapshot_report_dir,
-+)
-+from contextor.core.repository_identity import ensure_repository_identity, registry_meta_path
+diff --git a/tests/test_cycle_semantics_full_integration.py b/tests/test_cycle_semantics_full_integration.py
+index 035ad1b..39763c1 100644
+--- a/tests/test_cycle_semantics_full_integration.py
++++ b/tests/test_cycle_semantics_full_integration.py
+@@ -20,7 +20,7 @@ from contextor.core.cycle_semantics.materialization import materialize_cycle_sem
+ from contextor.core.errors import AnalysisCancelled
+ from contextor.core.live_state.hydration import hydrate_repository_engine
+ from contextor.core.live_state.store import read_metadata
+-from contextor.core.paths import repo_cache_dir
++from contextor.core.paths import current_report_dir, repo_cache_dir, report_io_path, report_scope_dir
+ from contextor.core.symbol_engine.indexer import index_repository
  
  
- def _recorder(scope):
-@@ -66,20 +75,85 @@ def test_metadata_mismatch_and_replacement(tmp_path, monkeypatch):
-     assert snapshot_metadata.run_scope(root, _recorder("snapshot.metadata"))["status"] == "changed_during_read"
+@@ -291,30 +291,30 @@ def test_d3_full_cancellation_not_swallowed(pair_repo, monkeypatch) -> None:
+ 
+ def test_d3_report_contract_unchanged(pair_repo) -> None:
+     state, result = _run_full(pair_repo)
+-    output = pair_repo.parent / "output"
+-    reports = sorted(output.rglob("*.json"))
++    output = report_io_path(current_report_dir(pair_repo))
++    reports = sorted(report_io_path(report_scope_dir(pair_repo)).rglob("*.json"))
+     assert reports
+     assert state.cycles_state == "fresh" and state.cycles
+     assert result.cycles == state.cycles
+     legacy_reports = [
+         report for report in reports
+-        if not report.name.endswith("_cycle_semantics.json")
++        if report.name != "cycle_semantics.json"
+     ]
+     assert legacy_reports
+     assert all(
+         "cycle_semantics" not in report.read_text(encoding="utf-8")
+         for report in legacy_reports
+     )
+-    assert (output / "repo_cycle_semantics.json").is_file()
+-    assert (output / "repo_structure.json").is_file()
+-    assert (output / "repo_name_collisions.json").is_file()
+-    assert (output / "repo_summary.json").is_file()
++    assert (output / "cycle_semantics.json").is_file()
++    assert (output / "structure.json").is_file()
++    assert (output / "name_collisions.json").is_file()
++    assert (output / "summary.json").is_file()
  
  
--def test_reports_missing_and_invalid(tmp_path, monkeypatch):
--    root = tmp_path / "repo"
-+def test_reports_missing_and_invalid(isolated_dirs):
-+    root = isolated_dirs / "repo"
-     root.mkdir()
--    out = tmp_path / "output"
--    out.mkdir()
--    monkeypatch.setattr(reports, "output_dir", lambda: out)
--    assert reports.run_scope(root, _recorder("reports.summary"))["status"] == "unavailable"
--    report = out / "repo_summary.json"
--    report.write_text("{invalid")
--    assert reports.run_scope(root, _recorder("reports.summary"))["status"] == "invalid_data"
--    report.write_text('{"secret": "must-not-return"}')
-+    ensure_repository_identity(root)
-+    recorder = _recorder("reports.summary")
-+    assert reports.run_scope(root, recorder)["status"] == "unavailable"
-+    report = report_io_path(current_report_dir(root) / "summary.json")
-+    atomic_write(report, "{invalid")
-+    assert reports.run_scope(root, recorder)["status"] == "invalid_data"
-+    content = b'{"secret": "must-not-return"}'
-+    atomic_write(report, content)
-+    result = reports.run_scope(root, recorder)
-+    assert result == {
-+        "status": "ok",
-+        "bytes_read": len(content),
-+        "json_root_type": "dict",
-+        "data_source": "historical_report",
-+        "live_binding_verified": False,
-+    }
-+    assert "secret" not in str(result)
+ def _semantic_report_paths(root: Path) -> tuple[Path, Path]:
+-    output = root.parent / "output"
+-    canonical = output / "repo_cycle_semantics.json"
+-    dated = list(output.glob("repo_*/repo_cycle_semantics.json"))
++    canonical = report_io_path(current_report_dir(root) / "cycle_semantics.json")
++    snapshots = report_io_path(report_scope_dir(root) / "snapshots")
++    dated = sorted(snapshots.glob("*/cycle_semantics.json"))
+     assert len(dated) == 1
+     return canonical, dated[0]
+ 
+@@ -412,7 +412,7 @@ def test_d4a_optional_report_projection_failure(pair_repo, monkeypatch) -> None:
+     assert report["status"] == "projection_unavailable"
+     assert report["projection"] is None
+     assert report["semantic_evidence"]["available"] is True
+-    assert (pair_repo.parent / "output" / "repo_structure.json").is_file()
++    assert report_io_path(current_report_dir(pair_repo) / "structure.json").is_file()
+ 
+ 
+ def test_d4a_optional_report_write_failure_preserves_legacy_reports(
+@@ -421,18 +421,22 @@ def test_d4a_optional_report_write_failure_preserves_legacy_reports(
+     import contextor.core.reporting_engine.io_manager as io_manager
+ 
+     original = io_manager.save_json
++    failed_paths = []
+ 
+     def fail_semantic_only(data, path, **kwargs):
+-        if str(path).endswith("_cycle_semantics.json"):
++        if Path(path).name == "cycle_semantics.json":
++            failed_paths.append(Path(path))
+             raise OSError("synthetic semantic report write failure")
+         return original(data, path, **kwargs)
+ 
+     monkeypatch.setattr(io_manager, "save_json", fail_semantic_only)
+     state, result = _run_full(pair_repo)
+-    output = pair_repo.parent / "output"
++    output = report_io_path(current_report_dir(pair_repo))
+     assert state.cycles_state == "fresh" and state.cycles
+     assert state.cycle_semantics_state == "fresh"
+     assert result.cycles == state.cycles
+-    assert (output / "repo_structure.json").is_file()
+-    assert (output / "repo_summary.json").is_file()
+-    assert not (output / "repo_cycle_semantics.json").exists()
++    assert (output / "structure.json").is_file()
++    assert (output / "summary.json").is_file()
++    assert not (output / "cycle_semantics.json").exists()
++    assert failed_paths
++    assert failed_paths[0].name == "cycle_semantics.json"
+diff --git a/tests/test_layer_state_only_hydration.py b/tests/test_layer_state_only_hydration.py
+index 6196b07..0f12ddf 100644
+--- a/tests/test_layer_state_only_hydration.py
++++ b/tests/test_layer_state_only_hydration.py
+@@ -7,6 +7,7 @@ import contextor.core.live_state.hydration as hydration
+ from contextor.core.analysis.state_manager import RepositoryAnalysisState
+ from contextor.core.domain.module import Module
+ from contextor.core.repository_identity import RepositoryIdentity
++from contextor.core.repository_identity import ensure_repository_identity
+ 
+ 
+ def _state(tmp_path):
+@@ -84,9 +85,10 @@ def test_full_hydrator_still_constructs_an_incremental_engine(tmp_path, monkeypa
+     assert len(calls) == 1
+ 
+ 
+-def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monkeypatch):
++def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monkeypatch, isolated_dirs):
+     layer = tmp_path / "layer"
+     layer.mkdir()
++    ensure_repository_identity(tmp_path)
+     state = _state(layer)
+     resolved = hydration.AuthoritativeRepositoryState(
+         state=state, client=None, revision=3, source="snapshot", cache_dir=tmp_path / "cache"
+@@ -103,9 +105,28 @@ def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monke
+     monkeypatch.setattr(facade, "canonical_artifact_report", lambda artifacts: {"artifacts": artifacts})
+     monkeypatch.setattr(facade, "compact_artifact_report", lambda *args: {})
+     monkeypatch.setattr(facade, "build_report_header", lambda *args: {})
+-    monkeypatch.setattr(facade, "slice_report_for_layer", lambda **kwargs: {"summary": kwargs["global_summary"]})
++    compact = {"artifacts": {}}
++    bound = {"artifacts": {}, "_format_version": "4"}
++    binding_calls = []
++    monkeypatch.setattr(
++        facade,
++        "slice_report_for_layer",
++        lambda **kwargs: {"summary": kwargs["global_summary"], "artifacts_compact": compact},
++    )
 +
++    def bind(report, registry, modules):
++        binding_calls.append(report)
++        assert report is compact
++        assert modules is state.modules
++        return bound
 +
-+def test_reports_probe_isolates_equal_repository_names(isolated_dirs):
-+    first = isolated_dirs / "first" / "same"
-+    second = isolated_dirs / "second" / "same"
-+    for root in (first, second):
-+        root.mkdir(parents=True)
-+        ensure_repository_identity(root)
-+    contents = {first: b'{"value":1}', second: b'["second repository", 2, 3]'}
-+    for root, content in contents.items():
-+        atomic_write(report_io_path(current_report_dir(root) / "summary.json"), content)
-+    for root, expected_type in ((first, "dict"), (second, "list")):
-+        result = reports.run_scope(root, _recorder("reports.summary"))
-+        assert result["status"] == "ok"
-+        assert result["bytes_read"] == len(contents[root])
-+        assert result["json_root_type"] == expected_type
-+        assert result["data_source"] == "historical_report"
-+        assert result["live_binding_verified"] is False
++    monkeypatch.setattr(facade, "bind_compact_artifact_report", bind)
+     monkeypatch.setattr("contextor.core.reporting_engine.dictionary.IndexDictionary", lambda _: object())
+-    monkeypatch.setattr("contextor.core.reporting_engine.layer_pipeline.execute_layer_pipeline", lambda *args, **kwargs: None)
++    def layer_pipeline(repo_name, layer_name, reports, **kwargs):
++        assert reports["artifacts_compact"] is bound
 +
-+
-+def test_reports_probe_does_not_read_legacy_or_snapshots(isolated_dirs):
-+    root = isolated_dirs / "repo"
-+    root.mkdir()
-+    ensure_repository_identity(root)
-+    content = b'{"marker":"historical"}'
-+    for path in (
-+        output_dir() / f"{root.name}_summary.json",
-+        snapshot_report_dir(root, new_report_run_id()) / "summary.json",
-+    ):
-+        atomic_write(report_io_path(path), content)
-+    result = reports.run_scope(root, _recorder("reports.summary"))
-+    assert result == {"status": "unavailable", "reason": "summary_report_unavailable"}
-+    assert not report_io_path(current_report_dir(root)).exists()
-+
-+
-+def test_reports_probe_does_not_register_repository(isolated_dirs):
-+    root = isolated_dirs / "repo"
-+    root.mkdir()
-+    assert registry_meta_path(root) is None
-+    result = reports.run_scope(root, _recorder("reports.summary"))
-+    assert result == {"status": "unavailable", "reason": "summary_report_unavailable"}
-+    assert registry_meta_path(root) is None
-+    assert not output_dir().exists()
-+
-+
-+def test_reports_probe_supports_long_output_path(isolated_dirs, monkeypatch):
-+    root = isolated_dirs / "repo"
-+    root.mkdir()
-+    ensure_repository_identity(root)
-+    base = isolated_dirs / ("a" * 100) / ("b" * 100) / ("c" * 100)
-+    monkeypatch.setenv("CONTEXTOR_OUTPUT_DIR", str(base))
-+    path = current_report_dir(root) / "summary.json"
-+    assert len(str(path)) > 260
-+    content = b'{"marker":"long-path"}'
-+    atomic_write(report_io_path(path), content)
-     result = reports.run_scope(root, _recorder("reports.summary"))
-     assert result["status"] == "ok"
--    assert "secret" not in str(result)
-+    assert result["bytes_read"] == len(content)
-+    assert result["json_root_type"] == "dict"
++    monkeypatch.setattr("contextor.core.reporting_engine.layer_pipeline.execute_layer_pipeline", layer_pipeline)
+     monkeypatch.setattr("contextor.core.reporting_engine.io_manager.write_layer_reports", lambda **kwargs: None)
  
+     facade.ContextorFacade.analyze_layer(str(tmp_path), str(layer))
++    assert binding_calls == [compact]
+diff --git a/tests/test_package_reference_detail_parity.py b/tests/test_package_reference_detail_parity.py
+index 21db0c0..4fc45ae 100644
+--- a/tests/test_package_reference_detail_parity.py
++++ b/tests/test_package_reference_detail_parity.py
+@@ -68,7 +68,26 @@ def retargeted_states(tmp_path_factory):
+         path.write_bytes(content)
  
- def test_live_uses_existing_connect_and_only_ping(tmp_path, monkeypatch):
-diff --git a/tests/test_cli_report_paths.py b/tests/test_cli_report_paths.py
-new file mode 100644
-index 0000000..c6d13c6
---- /dev/null
-+++ b/tests/test_cli_report_paths.py
-@@ -0,0 +1,26 @@
-+from contextor import cli
-+from contextor.core.paths import current_report_dir, output_dir, report_io_path, repository_output_dir
-+from contextor.core.repository_identity import registry_meta_path
+     with pytest.MonkeyPatch.context() as patch:
+-        patch.setenv("CONTEXTOR_CACHE_DIR", str(parent / "cache"))
++        from contextor.core import paths, repository_storage
++        from contextor import mcp_backend_state
++        from tests.registry_process_isolation import isolated_registry_root
 +
++        for variable, name in (
++            ("CONTEXTOR_CACHE_DIR", "cache"),
++            ("CONTEXTOR_STATE_DIR", "state"),
++            ("CONTEXTOR_OUTPUT_DIR", "output"),
++            ("CONTEXTOR_REGISTRY_DIR", "registries"),
++        ):
++            patch.setenv(variable, str(parent / name))
 +
-+def test_cli_reports_repository_output_namespace(sample_repo, isolated_dirs, monkeypatch, capsys):
-+    monkeypatch.setenv("CONTEXTOR_DISABLE_PROCESS_POOL", "1")
-+    base = isolated_dirs / "cli_output"
-+    result = cli.main([str(sample_repo), "--output", str(base)])
-+    assert result in {0, 1}
-+    assert registry_meta_path(sample_repo) is not None
-+    expected = repository_output_dir(sample_repo)
-+    assert output_dir() == base.resolve()
-+    assert expected.is_relative_to(base.resolve())
-+    assert report_io_path(current_report_dir(sample_repo) / "summary.json").is_file()
-+    stdout = capsys.readouterr().out
-+    assert f"[INFO] Reports written to: {expected}" in stdout.splitlines()
-+    assert f"[INFO] Reports written to: {base.resolve()}" not in stdout.splitlines()
-+
-+
-+def test_cli_quiet_preserves_repository_report_writes(sample_repo, isolated_dirs, monkeypatch, capsys):
-+    monkeypatch.setenv("CONTEXTOR_DISABLE_PROCESS_POOL", "1")
-+    result = cli.main([str(sample_repo), "--quiet"])
-+    assert result in {0, 1}
-+    assert report_io_path(current_report_dir(sample_repo) / "summary.json").is_file()
-+    assert "Reports written to:" not in capsys.readouterr().out
++        patch.setattr(repository_storage, "_resolve_repository_registry_root", isolated_registry_root)
++        patch.setattr(paths, "_resolve_app_cache_dir", paths._legacy_app_cache_dir)
++        patch.setattr(paths, "_resolve_runtime_logs_dir", paths._legacy_runtime_logs_dir)
++        patch.setattr(
++            mcp_backend_state,
++            "_resolve_backend_state_dir",
++            mcp_backend_state._legacy_backend_state_dir,
++        )
+         baseline_state = _run_full(root)
+         hydrated = hydrate_repository_engine(root)
+         assert hydrated is not None
 ```

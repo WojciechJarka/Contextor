@@ -68,7 +68,26 @@ def retargeted_states(tmp_path_factory):
         path.write_bytes(content)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("CONTEXTOR_CACHE_DIR", str(parent / "cache"))
+        from contextor.core import paths, repository_storage
+        from contextor import mcp_backend_state
+        from tests.registry_process_isolation import isolated_registry_root
+
+        for variable, name in (
+            ("CONTEXTOR_CACHE_DIR", "cache"),
+            ("CONTEXTOR_STATE_DIR", "state"),
+            ("CONTEXTOR_OUTPUT_DIR", "output"),
+            ("CONTEXTOR_REGISTRY_DIR", "registries"),
+        ):
+            patch.setenv(variable, str(parent / name))
+
+        patch.setattr(repository_storage, "_resolve_repository_registry_root", isolated_registry_root)
+        patch.setattr(paths, "_resolve_app_cache_dir", paths._legacy_app_cache_dir)
+        patch.setattr(paths, "_resolve_runtime_logs_dir", paths._legacy_runtime_logs_dir)
+        patch.setattr(
+            mcp_backend_state,
+            "_resolve_backend_state_dir",
+            mcp_backend_state._legacy_backend_state_dir,
+        )
         baseline_state = _run_full(root)
         hydrated = hydrate_repository_engine(root)
         assert hydrated is not None

@@ -31,6 +31,7 @@ class _Registry:
 
 
 def _report(tmp_path):
+    (tmp_path / "layer").mkdir()
     report = tmp_path / "repo_layer_graph_analytics.json"
     report.write_text(
         json.dumps(
@@ -80,7 +81,7 @@ def test_dedicated_report_reuses_fresh_live_registry_with_exact_payload_parity(
     monkeypatch.setattr(
         layer_isolation_module.report_helpers,
         "get_canonical_report",
-        lambda _root, _filename: report,
+        lambda _root, _filename, **kwargs: report,
     )
     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", lambda _root: None)
@@ -141,7 +142,7 @@ def test_dedicated_report_falls_back_when_live_registry_is_not_usable(
         calls["registries"] += 1
         return fallback
 
-    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename: report)
+    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename, **kwargs: report)
     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", get_engine)
     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
 
@@ -167,7 +168,7 @@ def test_dedicated_report_falls_back_when_live_acquisition_is_unavailable(
         calls["registries"] += 1
         return fallback
 
-    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename: report)
+    monkeypatch.setattr(layer_isolation_module.report_helpers, "get_canonical_report", lambda _root, _filename, **kwargs: report)
     monkeypatch.setattr(layer_isolation_module.mcp_runtime, "get_or_init_engine", get_engine)
     monkeypatch.setattr(layer_isolation_module.query_helpers, "read_registries", read_registries)
 

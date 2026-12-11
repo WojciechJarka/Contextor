@@ -7,6 +7,7 @@ import contextor.core.live_state.hydration as hydration
 from contextor.core.analysis.state_manager import RepositoryAnalysisState
 from contextor.core.domain.module import Module
 from contextor.core.repository_identity import RepositoryIdentity
+from contextor.core.repository_identity import ensure_repository_identity
 
 
 def _state(tmp_path):
@@ -84,9 +85,10 @@ def test_full_hydrator_still_constructs_an_incremental_engine(tmp_path, monkeypa
     assert len(calls) == 1
 
 
-def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monkeypatch):
+def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monkeypatch, isolated_dirs):
     layer = tmp_path / "layer"
     layer.mkdir()
+    ensure_repository_identity(tmp_path)
     state = _state(layer)
     resolved = hydration.AuthoritativeRepositoryState(
         state=state, client=None, revision=3, source="snapshot", cache_dir=tmp_path / "cache"
@@ -103,9 +105,28 @@ def test_layer_uses_state_directly_without_full_engine_hydration(tmp_path, monke
     monkeypatch.setattr(facade, "canonical_artifact_report", lambda artifacts: {"artifacts": artifacts})
     monkeypatch.setattr(facade, "compact_artifact_report", lambda *args: {})
     monkeypatch.setattr(facade, "build_report_header", lambda *args: {})
-    monkeypatch.setattr(facade, "slice_report_for_layer", lambda **kwargs: {"summary": kwargs["global_summary"]})
+    compact = {"artifacts": {}}
+    bound = {"artifacts": {}, "_format_version": "4"}
+    binding_calls = []
+    monkeypatch.setattr(
+        facade,
+        "slice_report_for_layer",
+        lambda **kwargs: {"summary": kwargs["global_summary"], "artifacts_compact": compact},
+    )
+
+    def bind(report, registry, modules):
+        binding_calls.append(report)
+        assert report is compact
+        assert modules is state.modules
+        return bound
+
+    monkeypatch.setattr(facade, "bind_compact_artifact_report", bind)
     monkeypatch.setattr("contextor.core.reporting_engine.dictionary.IndexDictionary", lambda _: object())
-    monkeypatch.setattr("contextor.core.reporting_engine.layer_pipeline.execute_layer_pipeline", lambda *args, **kwargs: None)
+    def layer_pipeline(repo_name, layer_name, reports, **kwargs):
+        assert reports["artifacts_compact"] is bound
+
+    monkeypatch.setattr("contextor.core.reporting_engine.layer_pipeline.execute_layer_pipeline", layer_pipeline)
     monkeypatch.setattr("contextor.core.reporting_engine.io_manager.write_layer_reports", lambda **kwargs: None)
 
     facade.ContextorFacade.analyze_layer(str(tmp_path), str(layer))
+    assert binding_calls == [compact]
