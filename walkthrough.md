@@ -66,7 +66,7 @@ Contextor MCP discovery wykonano przed literalnym sprawdzaniem. Odczyty źródł
 ## FILES_CHANGED
 
 1. tests/mcp/tools/test_project_architecture_source_oracle.py — w I6 zmieniono tylko jedną asercję. Plik był już nieśledzony przed I6; nie został staged ani commitowany.
-2. refaktoryzacja MCP.md — dodano normatywną sekcję polityki autonomii i granic operacyjnych. Nie zawiera raportu wyników OPS-D1.
+2. refaktoryzacja MCP.md — dodano normatywną sekcję polityki autonomii i granic operacyjnych oraz metadane bloku FLOW/I06: zakres, proponowaną nazwę, zależności i weryfikację.
 
 walkthrough.md jest raportem tego etapu, nie jest wymieniany jako zmieniony plik produkcyjny/testowy.
 
@@ -96,11 +96,21 @@ Pełna nowa sekcja dopisana do refaktoryzacja MCP.md:
     +- Nie ustanawiaj arbitralnych limitów wywołań MCP ani budżetów tokenów, które blokują konieczne discovery. Ograniczaj wyłącznie zbędne powtórzenia i objętość odpowiedzi.
     +- Ogranicz publikację dowodów do jawnie zatwierdzonego zakresu. W iteracjach uruchamiaj testy celowane; pełny pytest, restart Desktop/backendu i produkcyjny FULL wykonuj dopiero w odpowiednim, zatwierdzonym etapie.
 
+Pełna druga sekcja dopisana do refaktoryzacja MCP.md:
+
+    +## BLOK FLOW / I06 — transport raportu
+    +
+    +- Zakres: wyłącznie transport walkthrough.md dla I6/OPS-D1; bez commitowania zmian implementacyjnych, testu i tej dokumentacji.
+    +- Proponowana nazwa: FLOW / I06 / FLOW — transport walkthrough I6.
+    +- Zależności: focused suite I6 91 passed, 2 warnings; OPS-D1 read-only discovery. Wynik nie zamyka semantycznego oracle ani pełnego R01.5.
+    +- Weryfikacja transportu: commit b4586ba1e8b67dde68325173f01683e5fbf02110 zawiera wyłącznie walkthrough.md i został wypchnięty na origin/main.
+    +- Rzeczywista wiadomość tego commita: docs: record I6 oracle and OPS discovery. Został utworzony przed dostarczeniem reguły 21; nie przepisano historii. Proponowaną nazwę stosować przy kolejnych autoryzowanych commitach FLOW.
+
 ACTUAL_DIFFS=NONE dla produkcji.
 
 ## GIT / NEXT STEP
 
-Dla I6 nie należy commitować ani pushować testu ani refaktoryzacja MCP.md. Zgodnie z ograniczeniem użytkownika przygotować commit zawierający wyłącznie walkthrough.md. Po pushu przekazać pełne SHA do wskazanego wątku GPT Web dokładnie raz i kontynuować poll według flow punktu 19. Nie deklarować FINAL PASS.
+Commit b4586ba1e8b67dde68325173f01683e5fbf02110 zawierał wyłącznie walkthrough.md i jest już na origin/main. Po regule commitów I6 odnotowano w refaktoryzacja MCP.md; tę zmianę i test pozostawić unstaged. Dla tej aktualizacji walkthrough użyć wyłącznie autoryzowanego transportu FLOW z nazwą BLOK / ZADANIE / TYP. Nie przepisywać historii. Wątek GPT Web ma niewysłany szkic; nie wpisywać SHA do niepustego pola. Kontynuować dopiero gdy pole będzie puste i stan GPT Web będzie bez generowania. Nie deklarować FINAL PASS.
 
 TEN TU OSTATNI WPIS ZAWSZE I BEZ WYJĄTKU MUSI BYĆ OBECNY U DOŁU NINIEJSZEGO WALKTHROUGH BO TO METAINSTRUKCJA DLA AGENTA GPT WEBOWEGO (NIE DLA AGENTA CODEX):
 
