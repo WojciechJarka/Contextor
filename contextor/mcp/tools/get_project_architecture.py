@@ -5,6 +5,7 @@ from contextor.core.paths import report_io_path
 from typing import Any
 
 from contextor.core.analysis.state_manager import module_current_truth
+from contextor.core.semantic_logging import SemanticLog, begin_semantic_log
 from contextor.mcp import query_helpers
 from contextor.mcp import report_helpers
 from contextor.mcp import runtime as mcp_runtime
@@ -43,6 +44,13 @@ def _error(code: str, **details: Any) -> str:
         indent=2,
         ensure_ascii=False,
     )
+
+
+def _logged_error(log: SemanticLog | None, code: str, **details: Any) -> str:
+    response = _error(code, **details)
+    if log is not None and log.wants("response"):
+        log.emit("response", status="error", error=code)
+    return response
 
 
 def _stale_module_truths(state: Any) -> dict[str, dict[str, Any]]:
@@ -89,11 +97,15 @@ def _load_report(
     root: Path,
     field: str,
     suffix: str,
+    *,
+    log: SemanticLog | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     filename = suffix
     try:
         path = report_helpers.get_canonical_report(root, filename)
     except Exception as exc:
+        if log is not None and log.wants("report_read"):
+            log.emit("report_read", field=field, outcome="lookup_failed", exception_type=type(exc).__name__)
         unavailable = {
             "available": False,
             "state": "unavailable",
@@ -110,6 +122,8 @@ def _load_report(
         }
 
     if path is None:
+        if log is not None and log.wants("report_read"):
+            log.emit("report_read", field=field, outcome="not_found")
         unavailable = {
             "available": False,
             "state": "unavailable",
@@ -128,6 +142,8 @@ def _load_report(
     try:
         payload = json.loads(report_io_path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
+        if log is not None and log.wants("report_read"):
+            log.emit("report_read", field=field, outcome="read_or_decode_failed", exception_type=type(exc).__name__)
         unavailable = {
             "available": False,
             "state": "invalid",
@@ -145,6 +161,8 @@ def _load_report(
         }
 
     payload_bytes = serialized_json_bytes(payload)
+    if log is not None and log.wants("report_read"):
+        log.emit("report_read", field=field, outcome="read", serialized_bytes=payload_bytes)
     return payload, {
         "available": True,
         "field": field,
@@ -159,15 +177,17 @@ def _load_report(
 
 def _load_report_bundle(
     root: Path,
+    *,
+    log: SemanticLog | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     reports: dict[str, Any] = {}
     catalog: dict[str, dict[str, Any]] = {}
     for field, suffix in _REPORT_FILES:
-        payload, metadata = _load_report(root, field, suffix)
+        payload, metadata = _load_report(root, field, suffix, log=log)
         reports[field] = payload
         catalog[field] = metadata
     for field, _suffix in _OPTIONAL_REPORT_FILES:
-        payload, metadata = _load_cycle_semantics_report(root)
+        payload, metadata = _load_cycle_semantics_report(root, log=log)
         reports[field] = payload
         catalog[field] = metadata
     return reports, catalog
@@ -244,18 +264,32 @@ def _cycle_semantics_report_validation_error(payload: Any) -> str | None:
     return None
 
 
-def _load_cycle_semantics_report(root: Path) -> tuple[Any, dict[str, Any]]:
+def _load_cycle_semantics_report(
+    root: Path, *, log: SemanticLog | None = None,
+) -> tuple[Any, dict[str, Any]]:
     payload, metadata = _load_report(
-        root, "cycle_semantics", "cycle_semantics.json"
+        root, "cycle_semantics", "cycle_semantics.json", log=log
     )
     metadata = dict(metadata)
     metadata["historical_only"] = True
     metadata["report_live_binding_verified"] = False
     if metadata.get("available") is not True:
+        if log is not None and log.wants("cycle_report_validation"):
+            log.emit("cycle_report_validation", outcome="not_evaluated", read_state=metadata.get("state"))
         return payload, metadata
     validation_error = _cycle_semantics_report_validation_error(payload)
     if validation_error is None:
         metadata["state"] = "available"
+        if log is not None and log.wants("cycle_report_validation"):
+            evidence = payload["semantic_evidence"]
+            log.emit(
+                "cycle_report_validation",
+                outcome="valid_structure",
+                report_status=payload["status"],
+                evidence_available=evidence["available"],
+                freshness_at_report_generation=evidence["freshness_at_report_generation"],
+                report_live_binding_verified=False,
+            )
         return payload, metadata
     invalid = {
         "available": False,
@@ -263,13 +297,19 @@ def _load_cycle_semantics_report(root: Path) -> tuple[Any, dict[str, Any]]:
         "reason": validation_error,
     }
     metadata.update(invalid)
+    if log is not None and log.wants("cycle_report_validation"):
+        log.emit("cycle_report_validation", outcome="invalid", validation_error=validation_error)
     return invalid, metadata
 
 
-def _live_state_overlay(root: Path) -> dict[str, Any]:
+def _live_state_overlay(
+    root: Path, *, log: SemanticLog | None = None,
+) -> dict[str, Any]:
     try:
         engine = mcp_runtime.get_or_init_engine(root)
     except Exception as exc:
+        if log is not None and log.wants("live_lookup"):
+            log.emit("live_lookup", outcome="lookup_failed", exception_type=type(exc).__name__)
         semantic_diagnostics = live_cycle_semantic_diagnostics(
             None,
             None,
@@ -286,6 +326,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
 
     state = getattr(engine, "state", None) if engine is not None else None
     if state is None:
+        if log is not None and log.wants("live_lookup"):
+            log.emit("live_lookup", outcome="no_state")
         return {
             "available": False,
             "state": "unavailable",
@@ -296,9 +338,14 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
             ),
         }
 
+    if log is not None and log.wants("live_lookup"):
+        log.emit("live_lookup", outcome="state_returned")
+
     try:
         diag = diagnostics_summary(root, state)
     except Exception as exc:
+        if log is not None and log.wants("live_derivation_failure"):
+            log.emit("live_derivation_failure", stage="diagnostics_summary", exception_type=type(exc).__name__)
         diag = {
             "available": False,
             "state": "unavailable",
@@ -312,6 +359,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
             engine=engine,
         )
     except Exception as exc:
+        if log is not None and log.wants("live_derivation_failure"):
+            log.emit("live_derivation_failure", stage="state_freshness", exception_type=type(exc).__name__)
         freshness = {
             "canonical_state": (
                 "stale"
@@ -362,6 +411,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
             engine=engine,
         )
     except Exception as exc:
+        if log is not None and log.wants("live_derivation_failure"):
+            log.emit("live_derivation_failure", stage="cycle_semantic_diagnostics", exception_type=type(exc).__name__)
         revision = (
             freshness.get("canonical_revision")
             if isinstance(freshness, dict)
@@ -467,16 +518,17 @@ def get_project_architecture(
     cycle_semantics_view: str = "full",
     cycle_semantics_component: str | None = None,
 ) -> str:
+    log = begin_semantic_log(get_project_architecture.__name__)
     if fields is not None and (
         not isinstance(fields, list)
         or any(not isinstance(field, str) for field in fields)
     ):
-        return _error(
+        return _logged_error(log,
             "invalid_fields",
             expected="array of project report field names or null",
         )
     if not isinstance(allow_large_output, bool):
-        return _error(
+        return _logged_error(log,
             "invalid_allow_large_output",
             expected="boolean",
         )
@@ -486,7 +538,7 @@ def get_project_architecture(
         "diagnostic",
         "full",
     }:
-        return _error(
+        return _logged_error(log,
             "invalid_cycle_semantics_view",
             allowed_views=["overview", "diagnostic", "full"],
         )
@@ -494,7 +546,7 @@ def get_project_architecture(
         not isinstance(cycle_semantics_component, str)
         or not cycle_semantics_component.strip()
     ):
-        return _error(
+        return _logged_error(log,
             "invalid_cycle_semantics_component",
             expected="non-empty canonical module identity or null",
         )
@@ -510,7 +562,7 @@ def get_project_architecture(
         selected_fields = list(dict.fromkeys(fields))
         unknown_fields = sorted(set(selected_fields) - set(allowed_fields))
         if unknown_fields:
-            return _error(
+            return _logged_error(log,
                 "unsupported_fields",
                 unknown_fields=unknown_fields,
                 allowed_fields=allowed_fields,
@@ -520,7 +572,7 @@ def get_project_architecture(
         cycle_semantics_view != "full"
         or cycle_semantics_component is not None
     ):
-        return _error(
+        return _logged_error(log,
             "invalid_selection",
             reason=(
                 "cycle_semantics_view and cycle_semantics_component "
@@ -532,13 +584,23 @@ def get_project_architecture(
         and cycle_semantics_view == "full"
         and cycle_semantics_component is not None
     ):
-        return _error(
+        return _logged_error(log,
             "invalid_selection",
             reason="cycle_semantics_component requires overview or diagnostic view.",
         )
 
+    if log is not None and log.wants("selection"):
+        log.emit(
+            "selection",
+            repository=str(root),
+            selected_fields=selected_fields,
+            allow_large_output=allow_large_output,
+            cycle_semantics_view=cycle_semantics_view,
+            component_requested=cycle_semantics_component is not None,
+        )
+
     try:
-        reports, catalog = _load_report_bundle(root)
+        reports, catalog = _load_report_bundle(root, log=log)
         if "cycle_semantics" in selected_fields:
             semantic_report, selection_error = project_historical_cycle_semantics(
                 reports["cycle_semantics"],
@@ -547,15 +609,53 @@ def get_project_architecture(
             )
             if selection_error is not None:
                 error = selection_error.pop("error")
-                return _error(error, **selection_error)
+                if log is not None and log.wants("cycle_projection"):
+                    log.emit(
+                        "cycle_projection",
+                        outcome="selection_error",
+                        view=cycle_semantics_view,
+                        error=error,
+                        projection_truncated=selection_error.get("projection_truncated"),
+                    )
+                return _logged_error(log, error, **selection_error)
             reports["cycle_semantics"] = semantic_report
-        live_state = _live_state_overlay(root)
+            if log is not None and log.wants("cycle_projection"):
+                log.emit(
+                    "cycle_projection",
+                    outcome="returned",
+                    view=cycle_semantics_view,
+                    component_requested=cycle_semantics_component is not None,
+                )
+        live_state = _live_state_overlay(root, log=log)
+        if log is not None and log.wants("live_overlay"):
+            freshness = live_state.get("state_freshness")
+            semantic_diagnostics = live_state.get("cycle_semantic_diagnostics")
+            stale_modules = live_state.get("parse_stale_modules")
+            log.emit(
+                "live_overlay",
+                available=live_state.get("available"),
+                canonical_state=freshness.get("canonical_state") if isinstance(freshness, dict) else None,
+                canonical_revision=freshness.get("canonical_revision") if isinstance(freshness, dict) else None,
+                provenance=freshness.get("provenance") if isinstance(freshness, dict) else None,
+                workspace_sync=freshness.get("workspace_sync") if isinstance(freshness, dict) else None,
+                module_count=live_state.get("module_count"),
+                resync_required=live_state.get("resync_required"),
+                parse_stale_count=len(stale_modules) if isinstance(stale_modules, dict) else None,
+                cycle_semantic_status=semantic_diagnostics.get("status") if isinstance(semantic_diagnostics, dict) else None,
+            )
         result = _build_payload(
             selected_fields=selected_fields,
             reports=reports,
             catalog=catalog,
             live_state=live_state,
         )
+        if log is not None and log.wants("materialization"):
+            log.emit(
+                "materialization",
+                status=result["status"],
+                report_bundle_state=result["report_bundle_state"],
+                selected_fields=selected_fields,
+            )
         serialized = json.dumps(
             result,
             indent=2,
@@ -580,9 +680,21 @@ def get_project_architecture(
             warning_threshold_bytes=PROJECT_ARCHITECTURE_DIRECT_BYTES,
         )
         if guarded == serialized:
+            if log is not None and log.wants("output_guard"):
+                log.emit("output_guard", outcome="direct", allow_large_output=allow_large_output)
+            if log is not None and log.wants("response"):
+                log.emit("response", status=result["status"])
             return serialized
 
         warning = json.loads(guarded)
+        if log is not None and log.wants("output_guard"):
+            log.emit(
+                "output_guard",
+                outcome="guarded",
+                status=warning.get("status"),
+                estimated_output_bytes=warning.get("estimated_output_bytes"),
+                warning_threshold_bytes=warning.get("warning_threshold_bytes"),
+            )
         retry = {
             "fields": selected_fields,
             "allow_large_output": True,
@@ -603,13 +715,18 @@ def get_project_architecture(
                 "retry": retry,
             }
         )
-        return json.dumps(
+        response = json.dumps(
             warning,
             indent=2,
             ensure_ascii=False,
         )
+        if log is not None and log.wants("response"):
+            log.emit("response", status=warning.get("status"))
+        return response
     except Exception as exc:
-        return _error(
+        if log is not None and log.wants("implementation_failure"):
+            log.emit("implementation_failure", exception_type=type(exc).__name__)
+        return _logged_error(log,
             "project_architecture_failed",
             detail=str(exc),
         )

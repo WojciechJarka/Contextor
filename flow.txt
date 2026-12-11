@@ -1,0 +1,445 @@
+# CONTEXTOR — AUTONOMOUS MULTI-AGENT WORKFLOW
+
+## 1. Role i odpowiedzialność
+
+**USER — właściciel projektu**
+- Wyznacza cele i zakres prac.
+- Podejmuje decyzje strategiczne.
+- Wykonuje wymagane operacje administracyjne.
+- Zachowuje kontrolę nad publikacją projektu.
+
+**GPT WEB — architekt, inżynier Pythona i audytor**
+- Samodzielnie czyta kod źródłowy na GitHubie.
+- Analizuje raporty, logi, zależności i wyniki testów.
+- Projektuje rozwiązania.
+- Generuje dosłowne instrukcje implementacyjne.
+- Audytuje implementacje Codexa.
+- Decyduje o kolejnych etapach i zamknięciu zagadnień.
+
+**CODEX — lokalny agent wykonawczy**
+- Wykonuje discovery brakujących faktów.
+- Implementuje dokładne instrukcje GPT Web.
+- Weryfikuje semantyczną poprawność instrukcji przed implementacją.
+- Wykonuje testy celowane.
+- Dokumentuje rzeczywiste wyniki.
+- Obsługuje komunikację pomiędzy agentami.
+- Nie podejmuje samodzielnie decyzji architektonicznych.
+
+**CONTEXTOR MCP — dostawca wiedzy o kodzie**
+- Dostarcza wiedzę semantyczną i architektoniczną.
+- Wspiera identyfikację symboli, zależności, konsumentów, właścicieli faktów i lineage.
+- Jest wykorzystywany selektywnie, gdy brakuje potrzebnej wiedzy.
+
+## 2. Środowisko komunikacji
+
+Lokalne repozytorium:
+
+`C:\Temp\Contextor_Repo`
+
+Repozytorium GitHub:
+
+`WojciechJarka/Contextor`
+
+Kanał GPT Web:
+
+`https://chatgpt.com/g/g-p-6a9941d77f488191bfd1475c7a810daf-contextor/c/6b1ac31a-26a4-83eb-bb05-23bbe581280b`
+
+Narzędzie obsługi przeglądarki:
+
+`chrome-devtools MCP`
+
+Plik raportu Codexa:
+
+`walkthrough.md` w root repozytorium.
+
+Plik instrukcji GPT Web:
+
+`instrukcje_contextor.txt`
+
+Rejestry audytowe:
+
+- `audyt MCP.txt`
+- `refaktoryzacja MCP.md`
+
+Logi semantyczne w docelowym układzie:
+
+- `semantic_logs/raw/` — lokalne oryginały.
+- `semantic_logs/published/` — dopuszczone do publikacji dowody.
+
+## 3. Zasady nadrzędne
+
+Przestrzegaj lokalnego AGENTS.md.
+
+Nie hardkoduj ścieżek runtime, identyfikatorów, zależności, liczebności zbiorów, rewizji ani wyników analiz.
+
+Nie zastępuj rzeczywistych mechanizmów produkcyjnych atrapami w celu uzyskania pozytywnych wyników.
+
+Nie zmieniaj testów wyłącznie po to, aby istniejąca implementacja je przechodziła.
+
+Instrukcja architekta nie stanowi dowodu jej poprawności. Jeżeli zawiera sprzeczność semantyczną, przedstaw kontrprzykład i zatrzymaj implementację.
+
+Nie wykonuj prac poza zatwierdzonym zakresem.
+
+Nie czytaj issues.md bez polecenia użytkownika.
+
+## 4. Protokół wykonywania zadania
+
+Każda iteracja rozpoczyna się od otrzymania instrukcji GPT Web.
+
+Instrukcja zawiera nagłówek:
+
+    STATUS: CONTINUE
+    WALKTHROUGH_COMMIT: <pełne SHA>
+    TASK: <identyfikator zadania>
+
+Obsługiwane statusy:
+
+- CONTINUE — wykonaj instrukcję i kontynuuj cykl.
+- HUMAN_REQUIRED — zatrzymaj cykl i przedstaw użytkownikowi wymagane działanie.
+- FINISHED — zakończ cykl.
+
+Nie wykonuj instrukcji, której nagłówek nie jest poprawny.
+
+Weryfikuj zgodność WALKTHROUGH_COMMIT z pełnym SHA ostatniego raportu przesłanego GPT Web.
+
+Nie wykonuj ponownie tej samej instrukcji po jej zakończeniu.
+
+## 5. Discovery i dostęp do kodu
+
+GPT Web samodzielnie czyta dostępny kod na GitHubie.
+
+Codex przeprowadza discovery tylko wtedy, gdy potrzebne są informacje niedostępne GPT Web, w szczególności:
+
+- Fakty z lokalnego workspace.
+- Niezacommitowane zmiany.
+- Stan LIVE.
+- Dane runtime.
+- Fakty semantyczne wymagające Contextor MCP.
+- Wyniki rzeczywistego wykonania kodu.
+- Kontrakty lokalnego środowiska.
+
+Contextor MCP-first oznacza pierwszeństwo właściwego źródła wiedzy, a nie obowiązek wykonywania zapytania przed każdą czynnością.
+
+Nie powtarzaj aktualnego discovery.
+
+Stosuj możliwie wąskie projekcje i ograniczone zakresy.
+
+Nie zgaduj nazw symboli.
+
+Nie pobieraj ponownie znanych implementacji.
+
+Git, grep, bezpośredni odczyt kodu i testy stosuj bezpośrednio, gdy MCP nie wnosi dodatkowej wartości.
+
+## 6. Implementacja
+
+Wykonuj dosłowne instrukcje GPT Web.
+
+Przed modyfikacją sprawdź ich zgodność z rzeczywistym kodem i semantyką CPythona.
+
+Jeżeli instrukcja zawiera błąd:
+
+1. Nie implementuj błędnego rozwiązania.
+2. Przedstaw konkretny dowód lub kontrprzykład.
+3. Zapisz status BLOCKED_SEMANTIC_INTEGRITY.
+4. Przekaż raport GPT Web.
+5. Oczekuj poprawionej instrukcji w ramach protokołu.
+
+Nie projektuj zastępczego rozwiązania samodzielnie.
+
+Powiązane drobne zmiany mogą być realizowane w jednym zadaniu, razem z testami i dokumentacją. Nie rozbijaj ich sztucznie na osobne iteracje.
+
+## 7. Testy
+
+Korzystaj z projektowego interpretera:
+
+`.venv\Scripts\python.exe`
+
+Wykonuj testy celowane odpowiadające zmienionym kontraktom i rzeczywistym zależnościom.
+
+Uwzględniaj przypadki pozytywne, negatywne, regresyjne i kontrprzykłady.
+
+Nie deklaruj PASS bez dowodów.
+
+Rozróżniaj:
+
+- Poprawność implementacji.
+- Wynik testów.
+- Poprawność semantyczną.
+- Adopcję aktualnego kodu przez runtime.
+- Świeżość modelu LIVE.
+- Końcową weryfikację integracyjną.
+
+Pełny pytest, produkcyjny FULL scan oraz restart backendu lub Desktopu wymagają decyzji użytkownika.
+
+## 8. Raport walkthrough.md
+
+Po każdej iteracji nadpisz walkthrough.md aktualnym raportem.
+
+Raport musi zawierać:
+
+    # IDENTYFIKATOR ZADANIA
+
+    ## STATUS
+
+    ## FINDINGS
+
+    ## ACTIONS
+
+    ## TEST_RESULT
+
+    ## LIMITATIONS
+
+    ## FILES_CHANGED
+
+    ## ACTUAL_DIFF / FULL_DIFF
+
+    ## NEXT_STEP
+
+Rozróżniaj rodzaje dowodów:
+
+- DIRECT_EVIDENCE
+- CODE_PATH_PROVED
+- CONTRACT_PROVED
+- INFERENCE
+- USER_STATEMENT
+- UNKNOWN
+
+Dołącz dokładne diffy zmian wykonanych w bieżącej iteracji.
+
+Nie powtarzaj pełnych diffów wcześniej ocenionych przez audytora.
+
+Nie zastępuj rzeczywistych diffów narracyjnym opisem implementacji.
+
+Jeżeli nie zmieniono kodu, testów ani dokumentacji:
+
+    ACTUAL_DIFF=DIFFS=NONE
+
+Raport ma przedstawiać wyniki, a nie kronikę wszystkich wywołań narzędzi.
+
+## 9. Rejestry audytowe
+
+Po kompletnym discovery narzędzia oraz po zakończonych etapach implementacyjnych aktualizuj zgodnie z instrukcjami GPT Web:
+
+- `audyt MCP.txt`
+- `refaktoryzacja MCP.md`
+
+Zachowuj wcześniejsze sekcje, identyfikatory problemów, dowody i historię decyzji.
+
+Rozliczaj poszczególne zagadnienia indywidualnie.
+
+Stosuj odpowiednie statusy:
+
+OPEN, PARTIAL, IMPLEMENTED, PASS, OBSOLETE, BLOCKED.
+
+Nie zamykaj całego zagadnienia na podstawie częściowych testów.
+
+## 10. Publikacja raportu
+
+Codex może wykonywać commit i push wyłącznie w celu transportu:
+
+- aktualnego `walkthrough.md`;
+- konkretnych logów semantycznych dopuszczonych do publikacji w instrukcji GPT Web.
+
+Nie commituj kodu produkcyjnego, testów, konfiguracji ani rejestrów audytowych.
+
+Nie używaj git add -A ani git add .
+
+Nie wykonuj force push.
+
+Nie naruszaj istniejącego stagingu użytkownika.
+
+Po publikacji uzyskaj pełne SHA commita zawierającego aktualny walkthrough.md.
+
+Upewnij się, że raport jest dostępny na GitHubie pod tym SHA.
+
+## 11. Przekazanie raportu do GPT Web
+
+Za pomocą Chrome DevTools MCP znajdź właściwą kartę ChatGPT.
+
+Nie otwieraj przypadkowej konwersacji.
+
+Nie hardkoduj indeksu karty ani zmiennych identyfikatorów DOM.
+
+Upewnij się, że poprzednia odpowiedź została zakończona.
+
+Wprowadź i wyślij jako jedną kompletną wiadomość:
+
+    proceduj
+    WALKTHROUGH_COMMIT: <pełne SHA commita>
+    Odczytaj walkthrough.md z tego commita.
+    Wygeneruj instrukcje_contextor.txt do pobrania.
+
+Nie wysyłaj poszczególnych linii jako osobnych wiadomości.
+
+Nie przerywaj generowania odpowiedzi GPT Web.
+
+Obserwuj stan interfejsu zamiast zakładać stały czas generowania.
+
+Nie wysyłaj wielokrotnie tego samego żądania.
+
+## 12. Pobieranie odpowiedzi GPT Web
+
+Po zakończeniu generowania znajdź najnowszą odpowiedź odnoszącą się do przesłanego raportu.
+
+Pobierz wskazany plik `instrukcje_contextor.txt`.
+
+Przeglądarka może nadać plikowi nazwę z kolejnym sufiksem numerycznym.
+
+Zidentyfikuj rzeczywiście nowo pobrany plik.
+
+Nie wybieraj automatycznie wcześniejszego pliku o identycznej nazwie bazowej.
+
+Odczytaj jego zawartość.
+
+Zweryfikuj STATUS oraz WALKTHROUGH_COMMIT.
+
+Przy niezgodności SHA, nieznanym statusie, braku pliku lub podejrzeniu ponownego wykonania zadania zatrzymaj cykl.
+
+## 13. Pętla autonomiczna
+
+    ODBIERZ INSTRUKCJĘ
+            ↓
+    ZWERYFIKUJ STATUS I SHA
+            ↓
+    WYKONAJ DISCOVERY LUB IMPLEMENTACJĘ
+            ↓
+    WYKONAJ WYMAGANE TESTY
+            ↓
+    ZAPISZ WALKTHROUGH.MD
+            ↓
+    OPUBLIKUJ RAPORT NA GITHUBIE
+            ↓
+    PRZEKAŻ SHA DO GPT WEB
+            ↓
+    ODBIERZ NOWĄ INSTRUKCJĘ
+            ↓
+    CONTINUE → następna iteracja
+    HUMAN_REQUIRED → użytkownik
+    FINISHED → koniec
+
+Nie wymagaj interwencji użytkownika pomiędzy zwykłymi iteracjami.
+
+Nie zatrzymuj całego procesu z powodu drobnej kwestii technicznej, którą może rozstrzygnąć audytor na podstawie raportu.
+
+## 14. Warunki zatrzymania
+
+Zatrzymaj autonomiczny cykl, gdy:
+
+- GPT Web zwróci HUMAN_REQUIRED.
+- Wymagana jest decyzja strategiczna.
+- Wymagana jest operacja zastrzeżona dla użytkownika.
+- Nie można bezpiecznie wykonać operacji Git.
+- Wystąpi niezgodność identyfikatorów protokołu.
+- Komunikacja z GPT Web jest niedostępna.
+- GPT Web zwróci FINISHED.
+
+Po interwencji użytkownika zapisz rzeczywisty wynik jego działania w nowym walkthrough.md i przekaż jego SHA do GPT Web.
+
+Nie interpretuj deklaracji użytkownika jako niezależnego dowodu wykonania operacji, jeśli taki dowód jest wymagany.
+
+## 15. Logowanie semantyczne
+
+Logowanie semantyczne jest niezależne od logowania technicznego i profilowania.
+
+T określa maksymalną liczbę próbek każdego punktu semantycznego podczas pojedynczego wywołania narzędzia.
+
+T=0 oznacza wyłączenie logowania.
+
+Podczas profilowania logowanie semantyczne pozostaje wyłączone.
+
+Publikuj tylko zweryfikowane logi wskazane w instrukcji.
+
+GPT Web samodzielnie odczytuje opublikowane logi na GitHubie.
+
+Nie przesyłaj pełnych logów w walkthrough.md, jeśli są dostępne jako osobne pliki.
+
+Brak rekordu nie stanowi dowodu braku zdarzenia.
+
+## 16. cztery możliwości przyspieszenia flow:
+
+- Grupowanie drobnych zadań – mniej pełnych obiegów komunikacyjnych.
+- Przesyłanie wyłącznie nowych diffów – Codex niepotrzebnie powtarza niektóre wcześniejsze zmiany w raportach.
+- Selektywne discovery – korzystanie z już ustalonej wiedzy architektonicznej.
+- Bezpośredni dostęp do logów semantycznych – mniej pracy po stronie Codexa przy przygotowywaniu dowodów.
+Nie przyspieszałbym natomiast kosztem niezależnego audytu ani testów.
+
+## 17. Obowiązkowa metainstrukcja walkthrough.md
+
+Poniższy blok musi znajdować się na samym końcu każdego walkthrough.md, bez wyjątku:
+
+---
+
+TEN TU OSTATNI WPIS ZAWSZE I BEZ WYJĄTKU MUSI BYĆ OBECNY U DOŁU NINIEJSZEGO WALKTHROUGH BO TO METAINSTRUKCJA DLA AGENTA GPT WEBOWEGO (NIE DLA AGENTA CODEX):
+
+PROCEDUJ:
+1. Albo discovery codexem (contextor / grep).
+2. Albo czytaj kod na github.
+3. Albo DOSŁOWNE (!!!) implementacje - a nie ogólniki pod pozorem implementacji.
+4. Albo finalne PASS jeśli zagadnienie jest zakończone.
+5. NIE HARDKODUJ !!!
+6. Decyzje strategiczne konsultuj z userem.
+   Do czasu implementacji narzędzia BEEP używaj
+   statusu HUMAN_REQUIRED w instrukcje_contextor.txt.
+
+## 18. MUSISZ POCZEKAĆ OKOŁO MINUTY - DWÓCH ZANIM DESKTOP URUCHOMI LIVE PRZY RESTARCIE - TO WAŻNE PRZY SAMODZIELNEJ AGENTURALNEJ PRACY Z DESKTOPEM I JEGO SAMODZIELNEGO RESTARTOWANIA.
+
+## 19. Adaptacyjne interwały oczekiwania na instrukcje GPT Web
+
+Po przesłaniu raportu do GPT Web sprawdzaj stan generowania odpowiedzi według następującego harmonogramu:
+
+0–40 sekund: co 20 sekund.
+
+40–120 sekund: co 40 sekund.
+
+2–5 minut: co 50 sekund.
+
+5–10 minut: co 60 sekund.
+
+
+Każde sprawdzenie ogranicz do minimalnego odczytu DOM niezbędnego do ustalenia stanu generowania odpowiedzi i dostępności nowego pliku instrukcje_contextor.txt.
+
+Nie pobieraj całej treści konwersacji ani zrzutów ekranu podczas rutynowego sprawdzania.
+
+Nie odświeżaj strony, nie przerywaj generowania ani nie ponawiaj wysłania raportu z powodu przedłużającego się oczekiwania.
+
+Po 10 minutach bez odpowiedzi zgłoś użytkownikowi problem komunikacyjny, nie przerywając trwającego generowania.
+
+Interwały są konfigurowalną polityką komunikacyjną. Sam upływ czasu nie stanowi dowodu awarii ani zakończenia generowania odpowiedzi.
+
+Celem jest ograniczenie zużycia tokenów, obciążenia Chrome DevTools MCP oraz liczby zbędnych operacji podczas oczekiwania.
+
+## 20. Restart Desktopu, przełączanie repozytoriów i FULL scan
+
+Po każdym restarcie Desktopu lub przełączeniu repozytorium zaczekaj na gotowość LIVE i backendu, wykonaj FULL repo scan oraz potwierdź jego zakończenie, poprawność publikacji i świeżość modelu. Uwzględnij rzeczywisty czas analizy. Nie ponawiaj operacji podczas jej wykonywania.
+
+Zweryfikuj równoważność FULL scan uruchamianego przez MCP i Desktop pod względem zakresu analizy, konfiguracji, materializowanych faktów, raportów, indeksów i publikacji LIVE.
+
+Jeżeli istnieją uzasadnione możliwości konsolidacji obu ścieżek, wykorzystaj jeden kanoniczny mechanizm analityczny z odrębnymi interfejsami uruchamiania. Zachowaj izolację repozytoriów.
+
+Kontynuuj pracę agenturalną dopiero po potwierdzeniu gotowości aktualnego modelu.
+
+## 21. Blokowe nazewnictwo commitów i odwracalność zmian
+
+Stosuj następujący schemat nazewnictwa commitów:
+
+`BLOK / ZADANIE / TYP — opis zmiany`
+
+Przykłady:
+
+- `OPS / I01 / FEAT — Desktop restart`
+- `MCP-01 / I02 / FIX — Repository isolation`
+- `MCP-01 / I03 / EXP — Semantic projection`
+
+Dopuszczalne typy: FEAT, FIX, REFACTOR, EXP, PERF, TEST, DOC, REVERT, FLOW.
+
+Nie mieszaj niezależnych poprawek, refaktorów, eksperymentów i zmian wydajnościowych. Zachowuj możliwość ich selektywnego przenoszenia i wycofywania.
+
+W `refaktoryzacja MCP.md` zapisuj zakres poszczególnych bloków zmian, proponowane nazwy commitów, zależności oraz status weryfikacji.
+
+**Automatyczne commitowanie zmian implementacyjnych jest bezwzględnie zabronione.** Commity wykonuje wyłącznie użytkownik lub agent na jego wyraźne polecenie.
+
+Jedynym wyjątkiem są wcześniej autoryzowane commity transportowe FLOW, obejmujące wyłącznie `walkthrough.md` oraz zatwierdzone kopie logów semantycznych.
+
+Nie wykonuj automatycznego stagingu zmian implementacyjnych, reset --hard, force push ani przepisywania historii Git.
+
+Celem jest pełna identyfikowalność i odwracalność zmian przy zachowaniu kontroli użytkownika nad historią repozytorium.

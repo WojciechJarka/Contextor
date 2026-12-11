@@ -416,6 +416,15 @@ def apply_theme(root: tk.Misc, mode: str | None = None) -> ttk.Style:
         foreground=[("active", colors.danger_hover)],
     )
 
+    style.configure(
+        "Horizontal.TScale",
+        background=colors.surface,
+        troughcolor=colors.bg,
+        bordercolor=colors.border,
+        lightcolor=colors.surface,
+        darkcolor=colors.surface,
+    )
+
     style.configure("TSeparator", background=colors.border)
 
     style.configure(

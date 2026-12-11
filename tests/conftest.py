@@ -14,6 +14,15 @@ from tests.registry_process_isolation import isolated_registry_root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
+@pytest.fixture(autouse=True)
+def suppress_semantic_logging_in_tests(monkeypatch):
+    from contextor.core import paths
+    from contextor.core.semantic_logging import SEMANTIC_LOG_SUPPRESSION_ENV
+
+    monkeypatch.setenv(SEMANTIC_LOG_SUPPRESSION_ENV, "1")
+    monkeypatch.setattr(paths, "_resolve_semantic_logs_dir", paths._user_semantic_logs_dir)
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "protected_storage: exercise real protected Windows storage resolvers"

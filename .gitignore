@@ -43,3 +43,6 @@ stdout.txt
 
 .contextor/
 task.txt
+
+# Opt-in semantic logs: local raw records are never committed wholesale.
+/semantic_logs/raw/

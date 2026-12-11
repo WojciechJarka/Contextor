@@ -696,3 +696,82 @@ R01-I1 ma PASS implementacyjny. `contextor/core/report_identity.py` wiąże rapo
 Celowany projektowy CPython 3.15.2: 117 testów przeszło (2 ostrzeżenia zależności); późniejszy celowany przebieg trzech modułów po uzupełnieniu regresji GUI: 68 testów przeszło (te same 2 ostrzeżenia). Pokryto ścisłą granicę JSON, integralność treści, podstawienie indeksu, repozytoria z identycznymi tekstowymi ID, rzeczywiste usunięcie ID przez GC, selekcję MCP i GUI oraz admission current/snapshot FULL i layer. Pełnego suite ani produkcyjnego FULL nie uruchamiano.
 
 Otwarte ograniczenia: runtime MCP nie został przeładowany ani zweryfikowany; PASS implementacyjny nie jest certyfikacją LIVE. R01-I1 wiąże raport compact z repozytorium i historycznym katalogiem ID, lecz nie izoluje całej przestrzeni plików output ani pozostałych rodzajów raportów. Wspólne current/snapshot i basename lookup pozostają przedmiotem R01-I2 discovery. Klasyfikacje źródłowe w traceability pozostają bez zmian; ta sekcja nie zamyka całego R01.
+
+## R01.5-A-I1-R1 — infrastruktura logowania semantycznego
+
+Status: focused implementation verified, bez instrumentacji get_project_architecture i bez suwaka GUI. W `contextor/core/semantic_logging.py` powstał niezależny rekorder JSONL z ustawieniem T 0–100, domyślnie 0, osobnym plikiem per wywołanie i limitem pierwszych T udanych zapisów na punkt. `paths.py` udostępnia resolver. Obecne entrypointy FULL/probe wyciszają semantyczne logowanie; CLI worker ustawia marker procesu potomnego. Nie zmieniono trace ani kontraktu odpowiedzi MCP.
+
+Dowód przedimplementacyjny na lokalnym CPythonie: wyjątek handlera nie propaguje się przez chronioną emisję ostrzeżenia; short write i wyjątek po zapisaniu prefiksu przywracają poprzedni kompletny wiersz; awaria rollbacku kieruje do .partial, jeśli rename działa. Celowane testy: 34 passed. Szczegóły i pełne diffy: walkthrough.md etapu R01.5-A-I1-R1.
+
+Otwarte: instrumentacja punktów get_project_architecture, GUI, restart/adopcja runtime, LIVE i koszt ON/OFF. Nie ma gwarancji kompletności logu po awarii procesu, dysku lub jednoczesnej awarii rollbacku i kwarantanny. 01.09/G14 oraz cały R01 pozostają otwarte; logowanie semantyczne nie zastępuje profilera.
+
+## R01.5-A-I2 — instrumentacja get_project_architecture
+
+Status: lokalnie zaimplementowano logowanie decyzji dla MCP-01 przez recorder tworzony na początku bezpośredniego wywołania. Prywatne helpery otrzymują go jawnie. Punkty obejmują selekcję, odczyt raportów, walidację historycznego cycle_semantics, projekcję, LIVE lookup/derivation/overlay, materializację, guard, błędy i przygotowanie odpowiedzi. Nie loguje się pełnych raportów ani surowych komunikatów wyjątków. Publiczna sygnatura i odpowiedzi pozostają bez zmian według testów celowanych.
+
+W pierwszym przebiegu 158 testów przeszło, jeden zawiódł przez błędne miejsce wstawienia nowego bloku testów: pierwotna asercja `snapshot.graph_sha256` znalazła się w nowym teście. Przywrócono ją do istniejącego testu bez zmiany treści; oba dotknięte testy przeszły potem. Pełny zestaw nie był powtarzany. `git diff --check` dla plików I2 przeszedł. Pełny diff I2 i wynik są w walkthrough.md etapu R01.5-A-I2.
+
+Otwarte: suwak GUI, restart/adopcja runtime, LIVE i koszt loggera. Instrumentacja nie rozwiązuje pozostałych punktów MCP-01 ani 01.09/G14 i nie zamyka R01. Brak rekordu może wynikać z limitu T lub awarii loggera; nawet rekord response nie potwierdza dostarczenia odpowiedzi klientowi.
+
+## R01.5-A-I3 — suwak T w Desktopie
+
+Status: lokalnie dodano suwak 0–100 bezpośrednio obok MCP Logs w osobnym wierszu kontrolek pod tytułem. Odczytuje istniejące globalne ustawienie T przy tworzeniu okna. Callback zaokrągla przez Python round i wywołuje atomowy zapis tylko po zmianie wartości całkowitej. Po nieudanym zapisie przywraca ostatnią pomyślnie zapisaną wartość w tym oknie oraz pokazuje błąd. Używa ttk i konfiguracji motywów; nie zmienia minsize ani geometry.
+
+Przed implementacją izolowany CPython/Tk potwierdził, że DoubleVar.set nie wywołuje callbacku ttk.Scale, natomiast Scale.set go wywołuje. Celowany zestaw: 27 passed, dwa ostrzeżenia zależności. Izolowany root Tk pokazał requested width nagłówka 639 px i wiersza kontrolek 567 px w obu motywach przy minsize 680x560. To nie jest weryfikacja rzeczywistego Desktopu ani DPI użytkownika.
+
+Otwarte: adopcja runtime, LIVE, pełna integracja R01.5, 01.09/G14, MCP-01 i R01. GUI nie obserwuje zmian ustawienia wykonanych poza oknem podczas jego życia. Backend odczytuje ustawienie przy rozpoczęciu następnego wywołania, o ile działa aktualna wersja kodu. Pełny diff I3 znajduje się w walkthrough.md etapu.
+
+## R01.5-A-FINAL-RUNTIME-V1 — weryfikacja rzeczywistego MCP
+
+Audytor uznał PASS badanego mechanizmu logowania semantycznego w dotychczasowej lokalizacji per-user. Cztery wywołania MCP przy T=0/1/100/0 zakończyły się poprawnie. Przy T>0 powstały dwa odrębne JSONL (8 i 14 rekordów), których odczyty katalogu i fakty LIVE zgadzały się z odpowiedziami; przy T=0 nie powstał nowy log. Tożsamość backendu z rekordu i readiness probe była stabilna, a T wróciło do 0. Nie jest to atestacja całego backendu, pomiar narzutu ani FINAL PASS MCP-01/R01/01.09-G14. Szczegóły w opublikowanym walkthrough.md etapu V1.
+
+## R01.5-A-I4 — resolver i zasady publikacji logów
+
+Lokalny resolver kieruje nowe surowe logi do `semantic_logs/raw/` w źródłowym checkoutcie samego Contextora; katalog raw jest ignorowany przez Git. Instalacja bez checkoutu zachowuje dotychczasowy per-user fallback. Resolver zależy od położenia pakietu, a nie od `cwd` lub analizowanego `repo_path`; odmawia zapisu przy symlink/junction w parent lub raw. Nie zmieniono ustawienia T, trace, IPC, backendu ani automatycznego publikowania logów.
+
+Celowany zestaw ścieżek, logowania, GUI i MCP: 133 passed, dwa ostrzeżenia zależności. Wcześniejszy PASS runtime dotyczy starej lokalizacji; nowy resolver nie został przeładowany ani sprawdzony w działającym backendzie. Nie uruchomiono FULL, pełnego pytest, profilera ani restartu. Nie ma gwarancji kompletności po awarii ani odporności na wyścig podmiany katalogu.
+
+`semantic_logs/published/` jest przewidziane tylko dla jawnie wybranych, zweryfikowanych i zatwierdzonych kopii. W I4 nie opublikowano żadnej kopii V1: wcześniejsza bezpośrednia instrukcja użytkownika ogranicza push do `walkthrough.md`; instrukcja GPT Web nie jest dowodem zmiany tej decyzji. R01, MCP-01, 01.09/G14 i integracja R01.5 pozostają otwarte.
+
+## R01.5-A-D2-EVIDENCE-AND-ORACLE — dowody i niezależne orakle
+
+Po ograniczonej zgodzie użytkownika przygotowano do publikacji dwie konkretne kopie historycznych logów V1: `semantic_logs/published/get_project_architecture_20261211T202027286904Z_baa6984f968a4d049faf399482f821cd.jsonl` (B, T=1, 8 rekordów) oraz `semantic_logs/published/get_project_architecture_20261211T202035383918Z_12e22d078e3c415c9c0668b72620bc10.jsonl` (C, T=100, 14 rekordów). Walidacja ponownie sprawdziła UTF-8, LF, ścisły JSON, schemat, ID, sekwencje i limity; w kopiach tylko `selection.facts.repository` zastąpiono znacznikiem `<REDACTED_REPOSITORY>`. Oryginały pozostały w dawnej lokalizacji per-user. Hash i dokładny zakres publikacji są w walkthrough.md D2. Kopie nie dowodzą adopcji resolvera I4.
+
+Macierz pokrycia: realny FULL na małym tmp repo istnieje w testach producenta, lecz end-to-end z publicznym `get_project_architecture` i niezależnymi oczekiwaniami jest ABSENT. `_small_bundle`/`_install_runtime` dają PARTIAL dla kontraktu odczytu, nie trafności analizy. Braki/uszkodzenia raportu, selekcja, historyczne-vs-LIVE, guard i awaria loggera mają kontrolowane testy kontraktowe (COVERED w sprawdzonych scenariuszach). Dwa repozytoria z tym samym basename są COVERED na poziomie resolvera raportów, PARTIAL dla publicznego MCP-01. Istniejące fixture pozwalają przygotować izolowany pomiar A/B całego wywołania z T=0/1/MAX; nie wykonano go, nie ustalono wyniku narzutu ani progu.
+
+Użytkownik po poprzednim raporcie potwierdził restart Desktopu i backendu oraz T=0. To oświadczenie użytkownika, nie niezależny dowód załadowania nowego resolvera. W D2 nie uruchomiono FULL, pełnego pytest, profilera, restartu ani próby runtime I4. R01.5, MCP-01, R01 i 01.09/G14 pozostają otwarte.
+
+## R01.5-A-I5-ORACLE-OVERHEAD-RUNTIME
+
+### A — ręczny oracle source→FULL→MCP
+
+Test na dwóch małych repozytoriach o basename `project` spełnił dodatnie oczekiwania policzone z kodu źródłowego: left nodes=2, hard edges=1, collisions=0; right nodes=3, hard edges=2, collisions=0. Publiczne MCP .fn zwróciło właściwe wybrane raporty, z kontrolowanym LIVE unavailable. Negatywny brak lewego summary dał PARTIAL i `report_catalog.summary.available=false`; dostarczony test następnie zawiódł, bo oczekiwał `reports.summary is None`, podczas gdy kontrakt zwrócił obiekt unavailable z `available=false`, `state=unavailable` i reason. Asercji nie zmieniono, production nie zmieniono. Wspólny run oracle + istniejące pełne raporty + test ścieżek: 90 passed, 1 failed, błąd w tej jednej asercji. Niezależny oracle semantyczny pozostaje PARTIAL; metryki nie obejmują całego graph/artifacts/cycles.
+
+### B — obserwacja kosztu A/B
+
+Izolowany test obserwacyjny z 12 sparowanymi blokami i rotowaną kolejnością przeszedł. Mediany całego wywołania: T=0 3.393 ms (min 2.624, max 4.168); T=1 7.363 ms (min 6.573, max 10.577), sparowany przyrost mediany 4.040 ms czyli 119.1% mediany T=0; T=100 10.133 ms (min 8.703, max 13.176), sparowany przyrost 7.256 ms czyli 213.9%. T=0 tworzyło 0 rekordów/0 B, T=1 8 rekordów/2304 B, T=100 14/3865 B. To obserwacja całego wywołania na ręcznym małym bundle, obejmująca I/O JSONL i niezmienny koszt odczytu T=0; nie izoluje czystego kosztu loggera, nie jest benchmarkiem produkcyjnym i nie ustala progu/p99.
+
+### C — adopcja nowej lokalizacji
+
+Rzeczywisty MCP przy T=0/100/0 zwrócił poprawne odpowiedzi; wyłącznie środkowa faza dodała jeden JSONL do `semantic_logs/raw/`, bez zmiany starego per-user katalogu i bez .partial. Końcowe T=0. Backend przed/po był running i ready z tą samą obserwowaną tożsamością. Log zgadzał się z odpowiedzią i katalogiem: fields=[], wszystkie report_read w kolejności katalogu, response=ok, overlay zgodny; LIVE fresh, provenance live, workspace_sync unverified, cycle semantics stale, historyczne binding false. Dowód dotyczy badanej ścieżki MCP, nie całego bytecode.
+
+Jedna kopia fazy C została opublikowana w `semantic_logs/published/get_project_architecture_20261211T210252672106Z_e8612cf748a44aefbec5dee779b914cd.jsonl` po walidacji i redakcji wyłącznie `selection.facts.repository`. SHA256 źródła: `505359df52b7bb779250bc7f5b664c087b4dddc28e0add8c7d9745000296f651`; kopii: `e8bd3136b56cb046d3f5016c6d2a210a8776d7522e70d2dd2716749bf34f37e4`.
+
+I5 nie zamyka R01.5, MCP-01, R01 ani 01.09/G14. Semantyczna trafność pozostaje częściowo sprawdzona, a pomiar nie oddziela kosztu loggera od reszty funkcji.
+
+## R01.5-A — polityka autonomii i granic operacyjnych
+
+- Prompty architektoniczne i oczekiwane wyniki traktuj jako hipotezy. Przed zmianą sprawdzaj źródło, kontrakt, niezależne oczekiwania oraz wpływ na istniejące mechanizmy.
+- Kontynuuj samodzielnie w zatwierdzonym, odwracalnym zakresie. `HUMAN_REQUIRED` stosuj przy rzeczywistym konflikcie instrukcji, wyjściu poza zakres, decyzji o uprawnieniach lub autorytecie, nieodwracalnym skutku albo nierozstrzygniętej blokadzie środowiska/komunikacji.
+- Uzasadniaj zmiany mierzalną bazą, niezależnym oracle i regresjami. Wybieraj najmniejszą odwracalną zmianę; zachowuj wynik nieudanych prób i nie zmieniaj testów wyłącznie po to, by uzyskać zielony wynik.
+- Zachowuj `UNKNOWN`, dopóki brakujące dowody nie rozstrzygną pytania. Nie utożsamiaj parzystości logów, zgodności z własnymi testami i raportu diagnostycznego z trafnością semantyczną.
+- Nie ustanawiaj arbitralnych limitów wywołań MCP ani budżetów tokenów, które blokują konieczne discovery. Ograniczaj wyłącznie zbędne powtórzenia i objętość odpowiedzi.
+- Ogranicz publikację dowodów do jawnie zatwierdzonego zakresu. W iteracjach uruchamiaj testy celowane; pełny pytest, restart Desktop/backendu i produkcyjny FULL wykonuj dopiero w odpowiednim, zatwierdzonym etapie.
+
+## BLOK FLOW / I06 — transport raportu
+
+- Zakres: wyłącznie transport walkthrough.md dla I6/OPS-D1; bez commitowania zmian implementacyjnych, testu i tej dokumentacji.
+- Proponowana nazwa: FLOW / I06 / FLOW — transport walkthrough I6.
+- Zależności: focused suite I6 91 passed, 2 warnings; OPS-D1 read-only discovery. Wynik nie zamyka semantycznego oracle ani pełnego R01.5.
+- Weryfikacja transportu: commit b4586ba1e8b67dde68325173f01683e5fbf02110 zawiera wyłącznie walkthrough.md i został wypchnięty na origin/main.
+- Rzeczywista wiadomość tego commita: docs: record I6 oracle and OPS discovery. Został utworzony przed dostarczeniem reguły 21; nie przepisano historii. Proponowaną nazwę stosować przy kolejnych autoryzowanych commitach FLOW.

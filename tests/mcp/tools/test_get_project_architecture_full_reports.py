@@ -162,6 +162,29 @@ def _read_architecture(tmp_path, **kwargs):
     return json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path), **kwargs)))
 
 
+@pytest.fixture
+def semantic_capture(isolated_dirs, monkeypatch, suppress_semantic_logging_in_tests):
+    from contextor.core import semantic_logging as sl
+    monkeypatch.delenv(sl.SEMANTIC_LOG_SUPPRESSION_ENV, raising=False)
+    return sl
+
+
+def _semantic_records():
+    from contextor.core.paths import semantic_logs_dir
+    path, = semantic_logs_dir().glob("*.jsonl")
+    raw = path.read_bytes()
+    assert raw.endswith(b"\n")
+    rows = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
+    assert [row["sequence"] for row in rows] == list(range(1, len(rows) + 1))
+    assert len({row["invocation_id"] for row in rows}) == 1
+    assert {row["tool"] for row in rows} == {"get_project_architecture"}
+    return rows
+
+
+def _point_facts(rows, point):
+    return [row["facts"] for row in rows if row["point"] == point]
+
+
 def test_get_project_architecture_returns_lossless_global_report_bundle_under_50k(
     tmp_path,
     monkeypatch,
@@ -937,6 +960,226 @@ def test_d4c_graph_drift_marks_semantics_stale():
     assert query_helpers._cycle_semantics_family_freshness(state, generation_coherent=True) == "stale"
     assert state.cycle_semantics is snapshot
     assert snapshot.graph_sha256 == fingerprint_hard_edges({"pkg.a": {"pkg.b"}, "pkg.b": {"pkg.a"}})
+
+
+def test_semantic_logging_preserves_response_and_records_decisions(tmp_path, monkeypatch, semantic_capture):
+    from contextor.core.paths import semantic_logs_dir
+    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": _historical_report()})
+    call = architecture_tool.get_project_architecture
+    options = dict(fields=["summary", "cycle_semantics"], cycle_semantics_view="overview")
+    semantic_capture.save_sample_limit(0)
+    baseline = call(str(tmp_path), **options)
+    assert not semantic_logs_dir().exists()
+    semantic_capture.save_sample_limit(100)
+    assert call(str(tmp_path), **options) == baseline
+    rows = _semantic_records()
+    output = json.loads(baseline)
+    assert _point_facts(rows, "selection")[0]["selected_fields"] == output["selected_fields"]
+    reads = _point_facts(rows, "report_read")
+    assert [r["field"] for r in reads] == list(output["report_catalog"])
+    assert all(r["outcome"] == "read" for r in reads)
+    assert all(r["serialized_bytes"] == output["report_catalog"][r["field"]]["serialized_bytes"] for r in reads)
+    validation, = _point_facts(rows, "cycle_report_validation")
+    assert validation["outcome"] == "valid_structure"
+    assert validation["report_status"] == output["reports"]["cycle_semantics"]["status"]
+    assert validation["report_live_binding_verified"] is False
+    assert _point_facts(rows, "cycle_projection") == [{"outcome": "returned", "view": "overview", "component_requested": False}]
+    assert _point_facts(rows, "live_lookup") == [{"outcome": "state_returned"}]
+    assert _point_facts(rows, "live_overlay")[0]["canonical_revision"] == 77
+    assert _point_facts(rows, "materialization")[0]["status"] == output["status"]
+    assert _point_facts(rows, "output_guard")[0]["outcome"] == "direct"
+    assert _point_facts(rows, "response") == [{"status": output["status"]}]
+
+
+def test_semantic_logging_limit_applies_per_point_through_registered_tool(tmp_path, monkeypatch, semantic_capture):
+    _install_runtime(tmp_path, monkeypatch, _small_bundle())
+    semantic_capture.save_sample_limit(2)
+    result = _read_architecture(tmp_path, fields=[])
+    rows = _semantic_records()
+    assert result["status"] == "ok"
+    assert [r["field"] for r in _point_facts(rows, "report_read")] == list(_REPORT_SUFFIXES)[:2]
+    assert _point_facts(rows, "cycle_report_validation") == [{"outcome": "not_evaluated", "read_state": "unavailable"}]
+    assert _point_facts(rows, "response") == [{"status": "ok"}]
+
+
+@pytest.mark.parametrize("options,code", [
+    ({"fields": "summary"}, "invalid_fields"),
+    ({"allow_large_output": 1}, "invalid_allow_large_output"),
+    ({"cycle_semantics_view": "wrong"}, "invalid_cycle_semantics_view"),
+    ({"cycle_semantics_component": ""}, "invalid_cycle_semantics_component"),
+    ({"fields": ["not_supported"]}, "unsupported_fields"),
+    ({"fields": [], "cycle_semantics_view": "overview"}, "invalid_selection"),
+    ({"fields": ["cycle_semantics"], "cycle_semantics_component": "pkg.a"}, "invalid_selection"),
+])
+def test_semantic_logging_validation_error_does_not_acquire_reports(tmp_path, monkeypatch, semantic_capture, options, code):
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid request must not acquire reports")
+    monkeypatch.setattr(architecture_tool.report_helpers, "get_canonical_report", forbidden)
+    semantic_capture.save_sample_limit(0)
+    baseline = architecture_tool.get_project_architecture(str(tmp_path), **options)
+    semantic_capture.save_sample_limit(1)
+    assert architecture_tool.get_project_architecture(str(tmp_path), **options) == baseline
+    rows = _semantic_records()
+    assert json.loads(baseline)["error"] == code
+    assert [r["point"] for r in rows] == ["response"]
+    assert _point_facts(rows, "response") == [{"status": "error", "error": code}]
+
+
+def test_semantic_logging_report_failures_and_live_unavailability(tmp_path, monkeypatch, semantic_capture):
+    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": {"invalid": True}})
+    (tmp_path / "structure.json").write_text("{", encoding="utf-8")
+    original_lookup = architecture_tool.report_helpers.get_canonical_report
+    def lookup(root, filename):
+        if filename == "summary.json":
+            raise OSError("private lookup detail")
+        if filename == "name_collisions.json":
+            return None
+        return original_lookup(root, filename)
+    monkeypatch.setattr(architecture_tool.report_helpers, "get_canonical_report", lookup)
+    def fail_live(root):
+        raise OSError("private live detail")
+    monkeypatch.setattr(architecture_tool.mcp_runtime, "get_or_init_engine", fail_live)
+    call = architecture_tool.get_project_architecture
+    semantic_capture.save_sample_limit(0)
+    baseline = call(str(tmp_path))
+    semantic_capture.save_sample_limit(100)
+    assert call(str(tmp_path)) == baseline
+    rows = _semantic_records()
+    reads = {r["field"]: r for r in _point_facts(rows, "report_read")}
+    assert reads["summary"]["outcome"] == "lookup_failed"
+    assert reads["structure"]["outcome"] == "read_or_decode_failed"
+    assert reads["name_collisions"]["outcome"] == "not_found"
+    assert _point_facts(rows, "cycle_report_validation")[0]["outcome"] == "invalid"
+    assert _point_facts(rows, "live_lookup") == [{"outcome": "lookup_failed", "exception_type": "OSError"}]
+    assert _point_facts(rows, "live_overlay")[0]["canonical_revision"] is None
+    assert _point_facts(rows, "response") == [{"status": "partial"}]
+    assert "private lookup detail" not in json.dumps(rows)
+    assert "private live detail" not in json.dumps(rows)
+
+
+def test_semantic_logging_projection_error_stops_before_live(tmp_path, monkeypatch, semantic_capture):
+    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": _historical_report()})
+    def forbidden(*args, **kwargs):
+        pytest.fail("projection error must stop before LIVE")
+    monkeypatch.setattr(architecture_tool.mcp_runtime, "get_or_init_engine", forbidden)
+    options = dict(fields=["cycle_semantics"], cycle_semantics_view="overview", cycle_semantics_component="not.present")
+    semantic_capture.save_sample_limit(0)
+    baseline = architecture_tool.get_project_architecture(str(tmp_path), **options)
+    semantic_capture.save_sample_limit(100)
+    assert architecture_tool.get_project_architecture(str(tmp_path), **options) == baseline
+    rows = _semantic_records()
+    assert json.loads(baseline)["error"] == "component_not_in_projection"
+    assert _point_facts(rows, "cycle_projection")[0]["outcome"] == "selection_error"
+    assert not _point_facts(rows, "live_lookup")
+    assert _point_facts(rows, "response") == [{"status": "error", "error": "component_not_in_projection"}]
+
+
+def test_semantic_logging_guard_is_not_semantic_failure(tmp_path, monkeypatch, semantic_capture):
+    reports = _small_bundle()
+    reports["graph_analytics"] = {"payload": "x" * 60000}
+    _install_runtime(tmp_path, monkeypatch, reports)
+    semantic_capture.save_sample_limit(0)
+    baseline = architecture_tool.get_project_architecture(str(tmp_path))
+    semantic_capture.save_sample_limit(100)
+    assert architecture_tool.get_project_architecture(str(tmp_path)) == baseline
+    rows = _semantic_records()
+    assert _point_facts(rows, "materialization")[0]["status"] == "ok"
+    guard, = _point_facts(rows, "output_guard")
+    assert guard["outcome"] == "guarded"
+    assert guard["estimated_output_bytes"] == json.loads(baseline)["estimated_output_bytes"]
+    assert _point_facts(rows, "response") == [{"status": "confirmation_required"}]
+
+
+def test_semantic_logging_storage_failure_and_profile_do_not_change_output(tmp_path, monkeypatch, semantic_capture):
+    from contextor.core.paths import semantic_logs_dir
+    _install_runtime(tmp_path, monkeypatch, _small_bundle())
+    call = architecture_tool.get_project_architecture
+    semantic_capture.save_sample_limit(0)
+    baseline = call(str(tmp_path))
+    semantic_capture.save_sample_limit(100)
+    with semantic_capture.suppress_semantic_logging():
+        assert call(str(tmp_path)) == baseline
+    assert not semantic_logs_dir().exists()
+    def fail_storage():
+        raise OSError("private log error")
+    monkeypatch.setattr(semantic_capture, "semantic_logs_dir", fail_storage)
+    assert call(str(tmp_path)) == baseline
+    assert not semantic_logs_dir().exists()
+
+
+def test_semantic_logging_implementation_failure_preserves_existing_error(tmp_path, monkeypatch, semantic_capture):
+    def fail(*args, **kwargs):
+        raise RuntimeError("private implementation detail")
+    monkeypatch.setattr(architecture_tool, "_load_report_bundle", fail)
+    semantic_capture.save_sample_limit(0)
+    baseline = architecture_tool.get_project_architecture(str(tmp_path))
+    semantic_capture.save_sample_limit(1)
+    assert architecture_tool.get_project_architecture(str(tmp_path)) == baseline
+    rows = _semantic_records()
+    assert _point_facts(rows, "implementation_failure") == [{"exception_type": "RuntimeError"}]
+    assert _point_facts(rows, "response") == [{"status": "error", "error": "project_architecture_failed"}]
+    assert "private implementation detail" not in json.dumps(rows)
+
+
+def test_semantic_logging_ab_observation(tmp_path, monkeypatch, semantic_capture):
+    from statistics import median
+    from time import perf_counter_ns
+
+    from contextor.core import semantic_logging as sl
+    from contextor.core.paths import semantic_logs_dir
+
+    _install_runtime(tmp_path, monkeypatch, _small_bundle())
+    variants = (0, 1, sl.MAX_SAMPLE_LIMIT)
+    observations = {limit: [] for limit in variants}
+    paired = {limit: [] for limit in variants if limit}
+    baseline = None
+
+    def run(limit):
+        nonlocal baseline
+        sl.save_sample_limit(limit)
+        folder = semantic_logs_dir()
+        before = set(folder.iterdir()) if folder.exists() else set()
+        start = perf_counter_ns()
+        raw = architecture_tool.get_project_architecture(str(tmp_path), fields=[])
+        elapsed = perf_counter_ns() - start
+        after = set(folder.iterdir()) if folder.exists() else set()
+        new = after - before
+        if baseline is None:
+            baseline = json.loads(raw)
+        else:
+            assert json.loads(raw) == baseline
+        if not limit:
+            assert not new
+            return elapsed, 0, 0
+        assert len(new) == 1
+        path = new.pop()
+        assert path.suffix == ".jsonl"
+        data = path.read_bytes()
+        assert data.endswith(b"\n")
+        records = [json.loads(line) for line in data.splitlines()]
+        assert records[-1]["point"] == "response"
+        path.unlink()
+        return elapsed, len(records), len(data)
+
+    try:
+        for limit in variants:
+            run(limit)
+        for block in range(12):
+            ordered = variants[block % len(variants):] + variants[:block % len(variants)]
+            sample = {}
+            for limit in ordered:
+                sample[limit] = run(limit)
+                observations[limit].append(sample[limit])
+            for limit in paired:
+                paired[limit].append(sample[limit][0] - sample[0][0])
+    finally:
+        sl.save_sample_limit(0)
+
+    print("SEMANTIC_AB_NS", json.dumps({
+        "samples": observations,
+        "median_ns": {limit: median(row[0] for row in rows) for limit, rows in observations.items()},
+        "paired_delta_median_ns": {limit: median(rows) for limit, rows in paired.items()},
+    }, sort_keys=True))
 
 
 def test_d4c_semantic_stale_independent_of_cycles():

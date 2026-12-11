@@ -13,6 +13,8 @@ from contextor.core.runtime_trace import (
     new_trace_operation,
     trace_operation,
 )
+from contextor.core.semantic_logging import suppress_semantic_logging
+@suppress_semantic_logging()
 def run_analysis_profile(
     repo_path: str | Path,
     *,

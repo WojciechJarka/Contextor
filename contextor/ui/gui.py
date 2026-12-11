@@ -35,6 +35,11 @@ from contextor.core.analysis.process_pool_lifecycle import (
     terminate_active_process_pools,
 )
 from contextor.core.runtime_trace import trace_event
+from contextor.core.semantic_logging import (
+    MAX_SAMPLE_LIMIT,
+    load_sample_limit,
+    save_sample_limit,
+)
 from contextor.core.api.facade import ContextorFacade
 from contextor.core.live_state import (
     DesktopLiveEventFeed,
@@ -587,18 +592,21 @@ class ContextorGUI:
         self.theme_btn.grid(row=0, column=1, sticky="ne")
         ttk.Label(title_frame, text="Contextor", style="Header.TLabel").pack(side="left")
 
+        controls_frame = ttk.Frame(header)
+        controls_frame.grid(row=1, column=0, columnspan=2, sticky="w", pady=(PAD_SM, 0))
+
         self.cmd_var = tk.BooleanVar(value=False)
 
         self.cmd_log_checkbox = ttk.Checkbutton(
-            title_frame,
+            controls_frame,
             text="Open CMD log",
             variable=self.cmd_var,
             command=self._toggle_cmd_log,
         )
-        self.cmd_log_checkbox.pack(side="left", padx=(20, 0))
+        self.cmd_log_checkbox.pack(side="left", padx=(0, 0))
 
         self.test_suite_btn = ttk.Button(
-            title_frame,
+            controls_frame,
             text="Test suite",
             style="Ghost.TButton",
             command=self.run_test_suite,
@@ -606,15 +614,32 @@ class ContextorGUI:
         self.test_suite_btn.pack(side="left", padx=(PAD_SM, 0))
 
         self.mcp_logs_btn = ttk.Button(
-            title_frame,
+            controls_frame,
             text="MCP Logs",
             style="Ghost.TButton",
             command=self.open_mcp_logs,
         )
         self.mcp_logs_btn.pack(side="left", padx=(PAD_SM, 0))
 
+        self._semantic_sample_limit = load_sample_limit()
+        self.semantic_sample_limit_var = tk.DoubleVar(
+            master=controls_frame, value=self._semantic_sample_limit,
+        )
+        self.semantic_sample_limit_label = ttk.Label(
+            controls_frame, text=f"T: {self._semantic_sample_limit}", width=7,
+            style="Field.TLabel",
+        )
+        self.semantic_sample_limit_label.pack(side="left", padx=(PAD_SM, 0))
+        self.semantic_sample_limit_scale = ttk.Scale(
+            controls_frame, from_=0, to=MAX_SAMPLE_LIMIT,
+            orient="horizontal", length=100,
+            variable=self.semantic_sample_limit_var,
+            command=self._set_semantic_sample_limit,
+        )
+        self.semantic_sample_limit_scale.pack(side="left")
+
         self.restart_backend_btn = ttk.Button(
-            title_frame,
+            controls_frame,
             text="Restart Backend",
             style="Ghost.TButton",
             command=self._restart_backend,
@@ -624,7 +649,7 @@ class ContextorGUI:
         sub_label = ttk.Label(
             header, text="Static architecture analysis · Read-only mode", style="Sub.TLabel"
         )
-        sub_label.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        sub_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
         self.tooltip = HeaderTooltipManager(
             sub_label, "Static architecture analysis · Read-only mode"
         )
@@ -638,7 +663,11 @@ class ContextorGUI:
         )
         self.tooltip.bind_tooltip(
             self.mcp_logs_btn,
-            "Open the folder containing LIVE and MCP operation logs.",
+            "Open the folder containing LIVE and MCP operation logs. Semantic logs are separate: semantic_logs/raw in the Contextor source checkout, or the semantic subfolder here for an installed package.",
+        )
+        self.tooltip.bind_tooltip(
+            self.semantic_sample_limit_scale,
+            "Semantic logging: 0 disables logging; T limits samples per semantic point per invocation. Changes apply to the next call. Profiling always excludes semantic logs.",
         )
         self.tooltip.bind_tooltip(
             self.restart_backend_btn,
@@ -664,7 +693,24 @@ class ContextorGUI:
             wraplength=680,
             justify="left",
         )
-        hint_label.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        hint_label.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+    def _set_semantic_sample_limit(self, value: str) -> None:
+        limit = max(0, min(MAX_SAMPLE_LIMIT, round(float(value))))
+        if limit != self._semantic_sample_limit:
+            try:
+                save_sample_limit(limit)
+            except Exception:
+                self.semantic_sample_limit_var.set(self._semantic_sample_limit)
+                messagebox.showerror(
+                    "Semantic logging",
+                    "Could not save the semantic logging sample limit.",
+                    parent=self.root,
+                )
+                return
+            self._semantic_sample_limit = limit
+        self.semantic_sample_limit_var.set(self._semantic_sample_limit)
+        self.semantic_sample_limit_label.configure(text=f"T: {self._semantic_sample_limit}")
 
     def _add_path_row(self, parent, row, label_text, var, command, tooltip_text=None):
         ttk.Label(parent, text=label_text, style="Field.TLabel").grid(

@@ -7,6 +7,7 @@ from time import perf_counter_ns
 
 from contextor.core.profiling.atomic import AtomicRecorder
 from contextor.core.profiling.registry import SCHEMA, get_scope, validate_scope_presets
+from contextor.core.semantic_logging import suppress_semantic_logging
 
 MAX_OUTPUT_BYTES = 15 * 1024
 
@@ -65,6 +66,7 @@ def _base(scope: str, selected: tuple[str, ...], samples: int, warmup: int,
     }
 
 
+@suppress_semantic_logging()
 def run_probe(repo_path: str | Path, scope: str, presets: list[str], samples: int,
               warmup: int, result_view: str) -> dict[str, object]:
     selected = validate_probe_request(scope, presets, samples, warmup, result_view)

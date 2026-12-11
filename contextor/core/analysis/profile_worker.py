@@ -1,11 +1,13 @@
 from __future__ import annotations
 import json
 import multiprocessing
+import os
 import sys
 from pathlib import Path
 from typing import Any
 from contextor.core.analysis.profile_runner import run_analysis_profile
 from contextor.core.profiling.runner import run_probe, validate_probe_request
+from contextor.core.semantic_logging import SEMANTIC_LOG_SUPPRESSION_ENV
 def execute_profile_request(payload: object) -> dict[str, object]:
     if not isinstance(payload, dict): raise ValueError("profile worker request must be a JSON object")
     repo_path = payload.get("repo_path")
@@ -27,5 +29,7 @@ def main() -> int:
     payload: Any = json.loads(sys.stdin.buffer.read().decode("utf-8")); result = execute_profile_request(payload)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":"))); sys.stdout.flush(); return 0
 if __name__ == "__main__":
-    multiprocessing.freeze_support(); raise SystemExit(main())
+    os.environ[SEMANTIC_LOG_SUPPRESSION_ENV] = "1"
+    multiprocessing.freeze_support()
+    raise SystemExit(main())
 __all__ = ["execute_profile_request", "main"]

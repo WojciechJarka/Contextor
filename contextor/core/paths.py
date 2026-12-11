@@ -7,7 +7,8 @@ Single source of truth for every location Contextor reads from or writes to.
 
 Rules enforced here:
 
-- Contextor NEVER writes into the analyzed repository (read-only contract).
+- Contextor never writes analysis artifacts into the analyzed repository.
+  Opt-in semantic logs may be written into Contextor's own source checkout.
 - No path is ever resolved against the current working directory.
 - Cache is namespaced per analyzed repository by absolute-path hash,
   so two repositories with the same folder name never share state.
@@ -52,6 +53,31 @@ def _resolve_runtime_logs_dir() -> Path:
 
 def runtime_logs_dir() -> Path:
     return _resolve_runtime_logs_dir()
+
+
+def _user_semantic_logs_dir() -> Path:
+    return runtime_logs_dir() / "semantic"
+
+
+def _resolve_semantic_logs_dir() -> Path:
+    root = package_root()
+    if not (root / "pyproject.toml").is_file() or not (root / ".git").exists():
+        return _user_semantic_logs_dir()
+    parent = root / "semantic_logs"
+    directory = parent / "raw"
+    for candidate in (parent, directory):
+        if candidate.is_symlink() or candidate.is_junction():
+            raise OSError("Refusing redirected semantic log directory.")
+    return directory
+
+
+def semantic_logs_dir() -> Path:
+    """Semantic logs in the tool's source checkout, otherwise per-user storage."""
+    return _resolve_semantic_logs_dir()
+
+
+def semantic_logging_settings_path() -> Path:
+    return state_dir() / "semantic_logging.json"
 
 
 # ==========================================================
