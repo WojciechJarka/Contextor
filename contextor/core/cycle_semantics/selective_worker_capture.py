@@ -15,6 +15,7 @@ from concurrent.futures import Executor
 from dataclasses import dataclass
 from pathlib import Path
 
+from contextor.core.paths import repo_cache_dir
 from contextor.core.source import SourceSnapshot
 from contextor.core.symbol_engine.indexer import (
     RepositoryIndex,
@@ -79,6 +80,7 @@ def _capture_closure(
     snapshots: dict[str, SourceSnapshot] = {}
     modes: dict[str, str] = {}
     total = 0
+    resolved_cache_dir: str | None = None
 
     def unavailable(reason: str) -> SCCWorkerCapture:
         # Never expose a partially successful SCC closure.
@@ -165,14 +167,14 @@ def _capture_closure(
                     source_capture_max_bytes=allowed,
                 )
             else:
+                if resolved_cache_dir is None:
+                    resolved_cache_dir = str(repo_cache_dir(root))
                 future = executor.submit(
                     _process_single_file,
                     str(source_path),
                     str(root),
-                    None,
-                    None,
-                    None,
-                    allowed,
+                    cache_dir_str=resolved_cache_dir,
+                    source_capture_max_bytes=allowed,
                 )
                 result = future.result()
         except Exception:

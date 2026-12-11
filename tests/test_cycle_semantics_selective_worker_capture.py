@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from contextor.core.paths import repo_cache_dir
 
 from contextor.core.analysis.process_pool_lifecycle import (
     managed_reusable_process_pool,
@@ -73,7 +75,7 @@ def _results(root, index, edges, **kwargs):
 def _assert_complete(item, index):
     assert item.status == (
         "WORKER_SECOND_PASS_BYTES_AND_IMPORTS_MATCH_INDEX_NON_ATOMIC"
-    )
+    ), item.reason
     assert item.reason is None
     assert set(item.source_snapshots) == set(
         item.reachable_modules
@@ -149,6 +151,61 @@ def test_p1d1b_t03_real_process_pool_capture(
         _assert_complete(item, index)
     finally:
         terminate_active_process_pools(timeout=1.0)
+
+
+def test_worker_capture_uses_parent_resolved_cache(tmp_path, isolated_dirs, monkeypatch):
+    root = _repo(tmp_path)
+    index, edges = _analyze(root)
+    expected_cache = str(repo_cache_dir(root))
+    resolutions = []
+    submissions = []
+
+    def resolve_cache(repository):
+        resolutions.append(repository)
+        return repo_cache_dir(repository)
+
+    monkeypatch.setattr(capture, "repo_cache_dir", resolve_cache)
+
+    class RecordingExecutor:
+        def submit(self, fn, *args, **kwargs):
+            submissions.append((fn, args, kwargs))
+            future = Future()
+            future.set_result(fn(*args, **kwargs))
+            return future
+
+    (item,) = _results(root, index, edges, executor=RecordingExecutor())
+    _assert_complete(item, index)
+    assert resolutions == [root.resolve()]
+    assert len(submissions) == len(item.reachable_modules)
+    for fn, args, kwargs in submissions:
+        assert fn is capture._process_single_file
+        assert args[1] == str(root.resolve())
+        assert kwargs["cache_dir_str"] == expected_cache
+        assert kwargs["source_capture_max_bytes"] > 0
+
+
+def test_worker_capture_cache_resolution_failure_is_closed(tmp_path, isolated_dirs, monkeypatch):
+    root = _repo(tmp_path)
+    index, edges = _analyze(root)
+    submissions = []
+
+    def unavailable_cache(repository):
+        raise OSError("synthetic cache resolution failure")
+
+    monkeypatch.setattr(capture, "repo_cache_dir", unavailable_cache)
+
+    class RecordingExecutor:
+        def submit(self, *args, **kwargs):
+            submissions.append((args, kwargs))
+            raise AssertionError("unexpected worker dispatch")
+
+    (item,) = _results(root, index, edges, executor=RecordingExecutor())
+    assert item.status == "UNAVAILABLE"
+    assert item.reason == "WORKER_EXECUTION_FAILED:" + item.reachable_modules[0]
+    assert item.source_snapshots == {}
+    assert item.ast_modes == ()
+    assert item.retained_raw_bytes == 0
+    assert submissions == []
 
 
 def test_p1d1b_t04_post_index_source_drift_fails_closed(
