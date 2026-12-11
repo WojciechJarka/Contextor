@@ -8,10 +8,29 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tkinter import messagebox
 
-from contextor.core.paths import output_dir as resolve_output_dir
-from contextor.core.paths import runtime_logs_dir
+from contextor.core.paths import report_io_path, repository_output_dir, runtime_logs_dir
+from contextor.core.repository_identity import RepositoryIdentityError
+
+
+def _selected_repository_root(repo_path) -> Path:
+    if not repo_path or not str(repo_path).strip():
+        raise ValueError("No repository selected.")
+    root = Path(repo_path).expanduser().resolve()
+    if not report_io_path(root).is_dir():
+        raise ValueError("Selected repository directory does not exist.")
+    return root
+
+
+def report_picker_initial_dir(repo_path) -> Path:
+    """Return a repository-scoped starting directory for report selection."""
+    root = _selected_repository_root(repo_path)
+    directory = repository_output_dir(root)
+    if report_io_path(directory).is_dir():
+        return directory
+    return root
 
 
 def _open_folder(path):
@@ -24,18 +43,20 @@ def _open_folder(path):
         subprocess.run(["xdg-open", str(path)])
 
 
-def handle_open_output_folder():
-    # Resolved centrally so the GUI always opens the directory the
-    # reporting layer actually writes to.
-    output_dir = resolve_output_dir()
-
-    if not output_dir.exists():
-        messagebox.showinfo(
-            "Output folder", "Output folder does not exist.\nRun repository analysis to create it."
-        )
-        return
-
-    _open_folder(output_dir)
+def handle_open_output_folder(repo_path):
+    try:
+        root = _selected_repository_root(repo_path)
+        directory = repository_output_dir(root)
+        if not report_io_path(directory).is_dir():
+            messagebox.showinfo(
+                "Output folder",
+                "Repository output folder does not exist.\n"
+                "Run repository analysis to create it.",
+            )
+            return
+        _open_folder(directory)
+    except (RepositoryIdentityError, OSError, ValueError, RuntimeError) as exc:
+        messagebox.showerror("Output folder", str(exc))
 
 
 def handle_open_runtime_logs_folder():
@@ -44,35 +65,51 @@ def handle_open_runtime_logs_folder():
     _open_folder(logs_dir)
 
 
-def handle_empty_output_folder():
-    output_dir = resolve_output_dir()
-
-    if not output_dir.exists():
-        messagebox.showinfo("Output folder", "Output folder does not exist. Nothing to clear.")
+def handle_empty_output_folder(repo_path):
+    try:
+        root = _selected_repository_root(repo_path)
+        directory = repository_output_dir(root)
+        io_directory = report_io_path(directory)
+        if io_directory.is_symlink() or io_directory.is_junction():
+            messagebox.showerror("Empty output", "Refusing to clear a redirected repository output directory.")
+            return
+        if not io_directory.is_dir():
+            messagebox.showinfo("Output folder", "Repository output folder does not exist. Nothing to clear.")
+            return
+    except (RepositoryIdentityError, OSError, ValueError, RuntimeError) as exc:
+        messagebox.showerror("Empty output", str(exc))
         return
 
     confirm = messagebox.askyesno(
-        "Empty output",
-        f"Are you sure you want to delete all contents of the folder:\n{output_dir}\n\n"
+        "Empty repository output",
+        f"Repository:\n{root}\n\n"
+        f"Delete all contents of:\n{directory}\n\n"
+        "This removes current reports, snapshots and projections for the selected repository.\n"
         "This operation cannot be undone.",
     )
-
     if not confirm:
         return
 
     errors = []
-    for entry in output_dir.iterdir():
-        try:
-            if entry.is_dir():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-        except OSError as exc:
-            errors.append(f"{entry.name}: {exc}")
+    try:
+        if io_directory.is_symlink() or io_directory.is_junction():
+            raise OSError("Repository output directory was redirected.")
+        for entry in io_directory.iterdir():
+            try:
+                if entry.is_symlink():
+                    entry.unlink()
+                elif entry.is_junction():
+                    entry.rmdir()
+                elif entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            except OSError as exc:
+                errors.append(f"{entry.name}: {exc}")
+    except OSError as exc:
+        errors.append(str(exc))
 
     if errors:
-        messagebox.showwarning(
-            "Partial error", "Failed to delete some items:\n" + "\n".join(errors)
-        )
+        messagebox.showwarning("Partial error", "Failed to delete some items:\n" + "\n".join(errors))
     else:
-        messagebox.showinfo("Done", "The contents of the 'output' folder have been deleted.")
+        messagebox.showinfo("Done", f"Repository output cleared:\n{directory}")

@@ -74,6 +74,7 @@ from contextor.ui.system_actions import (
     handle_empty_output_folder,
     handle_open_output_folder,
     handle_open_runtime_logs_folder,
+    report_picker_initial_dir,
 )
 from contextor.ui.test_runner import (
     TestSuiteUnavailable,
@@ -493,23 +494,28 @@ class ContextorGUI:
             self.parser_win.lift()
             self.parser_win.focus_force()
         else:
-            self.parser_win = run_parser_window(repo_path=self.repo_path_var.get(), parent=self.root)
+            self.parser_win = run_parser_window(
+                repo_path=self.repo_path_var.get(),
+                parent=self.root,
+                repo_path_provider=self.repo_path_var.get,
+            )
 
     def open_rewrite_tool(self):
-        import os
-        from tkinter import filedialog, messagebox
-        output_dir = os.path.abspath("output")
-        if not os.path.exists(output_dir):
-            output_dir = os.getcwd()
-        json_path = filedialog.askopenfilename(
-            title="Select indexed compact JSON to rewrite",
-            initialdir=output_dir, 
-            filetypes=[("JSON files", "*.json")]
-        )
+        repo_path = self.repo_path_var.get()
+        try:
+            directory = report_picker_initial_dir(repo_path)
+            json_path = filedialog.askopenfilename(
+                title="Select indexed compact JSON to rewrite",
+                initialdir=str(directory),
+                filetypes=[("JSON files", "*.json")],
+            )
+        except (RepositoryIdentityError, OSError, ValueError, RuntimeError, tk.TclError) as exc:
+            messagebox.showerror("Error", str(exc))
+            return
         if json_path:
             from contextor.ui.gui_parser import rewrite_index_to_text
             try:
-                out_path = rewrite_index_to_text(json_path, self.repo_path_var.get())
+                out_path = rewrite_index_to_text(json_path, repo_path)
                 messagebox.showinfo("Success", f"Rewritten text JSON saved to:\n{out_path}")
             except Exception as e:
                 messagebox.showerror("Error", f"Failed to rewrite JSON:\n{e}")
@@ -2355,10 +2361,10 @@ class ContextorGUI:
         )
 
     def open_output_folder(self):
-        handle_open_output_folder()
+        handle_open_output_folder(self.repo_path_var.get())
 
     def empty_output_folder(self):
-        handle_empty_output_folder()
+        handle_empty_output_folder(self.repo_path_var.get())
 
     def open_mcp_logs(self):
         handle_open_runtime_logs_folder()

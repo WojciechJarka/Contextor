@@ -13,6 +13,7 @@ DEFAULT_STATE = {
     "layer": "",
     "python_file": "",
     "json_file": "",
+    "json_file_repo": "",
     "search_term": "",
     "public_api_only": False,
     "theme": "light",

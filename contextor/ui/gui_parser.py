@@ -7,9 +7,9 @@ exploring semantic linkages and public API intersections.
 
 import hashlib
 import json
-import os
 import re
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from contextor.core.paths import atomic_write, report_io_path, repository_output_dir
@@ -19,9 +19,11 @@ from contextor.core.report_query import (
     rewrite_selected_indices,
 )
 from contextor.core.report_identity import read_bound_report
+from contextor.core.repository_identity import RepositoryIdentityError
 from contextor.ui import theme
 from contextor.ui.path_memory import load_state, save_state
 from contextor.ui.progress_widget import create_progress_bar, run_with_progress
+from contextor.ui.system_actions import report_picker_initial_dir
 from contextor.ui.theme import PAD_LG, PAD_MD, PAD_SM, HeaderTooltipManager
 
 def find_contextor_registry(repo_path):
@@ -146,11 +148,38 @@ def parse_and_filter_json(json_path, search_term, repo_path, output_dir=None, pu
     return _save_projection(parsed_data, repo_path, output_dir, _filtered_projection_filename(search_term, public_api_only))
 
 
-def run_parser_window(repo_path=None, parent=None):
+def _parser_repository(repo_path) -> Path | None:
+    if not repo_path or not str(repo_path).strip():
+        return None
+    try:
+        return Path(repo_path).expanduser().resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _remembered_report_path(state: dict, repository: Path | None) -> str:
+    if repository is None:
+        return ""
+    saved_repo = state.get("json_file_repo")
+    if not isinstance(saved_repo, str) or not saved_repo:
+        return ""
+    if Path(saved_repo) != repository:
+        return ""
+    saved_file = state.get("json_file", "")
+    return saved_file if isinstance(saved_file, str) else ""
+
+
+def run_parser_window(repo_path=None, parent=None, *, repo_path_provider=None):
     parser_win = tk.Toplevel(parent) if parent else tk.Toplevel()
     parser_win.title("Parser JSON")
 
     state = load_state()
+
+    def selected_repository():
+        raw = repo_path_provider() if repo_path_provider is not None else repo_path
+        return _parser_repository(raw)
+
+    active_repository = selected_repository()
     parser_pos = state.get("parser_pos", "")
     if parser_pos:
         parser_win.geometry(parser_pos)
@@ -176,7 +205,7 @@ def run_parser_window(repo_path=None, parent=None):
 
     ttk.Label(parser_win, text="JSON File", style="Field.TLabel").pack(anchor="w", padx=PAD_LG)
 
-    json_path_var = tk.StringVar(value=state.get("json_file", ""))
+    json_path_var = tk.StringVar(value=_remembered_report_path(state, active_repository))
     frame_file = ttk.Frame(parser_win)
     frame_file.pack(fill="x", padx=PAD_LG, pady=(2, PAD_MD))
     frame_file.columnconfigure(0, weight=1)
@@ -185,16 +214,28 @@ def run_parser_window(repo_path=None, parent=None):
         row=0, column=0, sticky="ew", padx=(0, PAD_SM)
     )
 
+    def synchronize_repository():
+        nonlocal active_repository
+        selected = selected_repository()
+        if selected == active_repository:
+            return False
+        active_repository = selected
+        json_path_var.set(_remembered_report_path(load_state(), active_repository))
+        return True
+
     def browse_json():
-        output_dir = os.path.abspath("output")
-        if not os.path.exists(output_dir):
-            output_dir = os.getcwd()
-        path = filedialog.askopenfilename(
-            initialdir=output_dir, filetypes=[("JSON files", "*.json")]
-        )
+        synchronize_repository()
+        try:
+            directory = report_picker_initial_dir(active_repository)
+            path = filedialog.askopenfilename(
+                initialdir=str(directory), filetypes=[("JSON files", "*.json")]
+            )
+        except (RepositoryIdentityError, OSError, ValueError, RuntimeError, tk.TclError) as exc:
+            messagebox.showerror("Error", str(exc), parent=parser_win)
+            return
         if path:
             json_path_var.set(path)
-            save_state(json_file=path)
+            save_state(json_file=path, json_file_repo=str(active_repository))
 
     b_browse = ttk.Button(
         frame_file, text="Browse…", style="Secondary.TButton", command=browse_json
@@ -240,6 +281,16 @@ def run_parser_window(repo_path=None, parent=None):
         parser_win.destroy()
 
     def execute_parsing():
+        if synchronize_repository():
+            messagebox.showwarning(
+                "Repository changed",
+                "The selected repository has changed.\nVerify or select the report again.",
+                parent=parser_win,
+            )
+            return
+        if active_repository is None:
+            messagebox.showwarning("Error", "No repository loaded in the main window.", parent=parser_win)
+            return
         json_path = json_path_var.get()
         term = search_var.get()
         public_api = public_api_var.get()
@@ -248,12 +299,9 @@ def run_parser_window(repo_path=None, parent=None):
             messagebox.showwarning("Error", "Fill in both paths", parent=parser_win)
             return
 
-        if not repo_path:
-            messagebox.showwarning("Error", "No repository loaded in the main window.", parent=parser_win)
-            return
-
+        selected_repo_path = str(active_repository)
         def task():
-            return parse_and_filter_json(json_path, term, repo_path, public_api_only=public_api)
+            return parse_and_filter_json(json_path, term, selected_repo_path, public_api_only=public_api)
 
         def on_success(out):
             messagebox.showinfo("Success", f"Output file:\n{out}", parent=parser_win)
