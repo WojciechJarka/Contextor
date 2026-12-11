@@ -548,7 +548,7 @@ def execute_global_pipeline(
     # ------------------------------------------------------
 
     checkpoint(progress_callback, "Writing global reports")
-    write_global_reports(
+    written_files = write_global_reports(
         reports_data,
         repo_path=root_path,
         run_id=run_id,
@@ -636,30 +636,6 @@ def execute_global_pipeline(
         else []
     )
 
-    summary_path = (
-        f"output/{repo_name}_summary.json"
-    )
-
-    structure_path = (
-        f"output/{repo_name}_structure.json"
-    )
-
-    collisions_path = (
-        f"output/{repo_name}_name_collisions.json"
-    )
-
-    artifacts_path = (
-        f"output/{repo_name}_artifacts.json"
-    )
-
-    artifacts_compact_path = (
-        f"output/{repo_name}_artifacts_compact.json"
-    )
-
-    artifacts_usage_path = (
-        f"output/{repo_name}_artifacts_usage.json"
-    )
-
     # ------------------------------------------------------
     # ANALYSIS RESULT
     # ------------------------------------------------------
@@ -715,14 +691,7 @@ def execute_global_pipeline(
         "high_risk_layers": (
             high_risk_layers
         ),
-        "files": [
-            summary_path,
-            structure_path,
-            collisions_path,
-            artifacts_path,
-            artifacts_compact_path,
-            artifacts_usage_path,
-        ],
+        "files": written_files,
         "reports": [
             "summary",
             "structure",

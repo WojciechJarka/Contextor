@@ -130,6 +130,15 @@ def test_first_global_run_writes_current_and_identified_snapshot(
     sample_repo, isolated_dirs, monkeypatch
 ):
     monkeypatch.setenv("CONTEXTOR_DISABLE_PROCESS_POOL", "1")
+    pipeline_results = []
+    original_pipeline = facade.execute_global_pipeline
+
+    def capture_pipeline(*args, **kwargs):
+        result = original_pipeline(*args, **kwargs)
+        pipeline_results.append(result)
+        return result
+
+    monkeypatch.setattr(facade, "execute_global_pipeline", capture_pipeline)
 
     ContextorFacade.analyze_project(str(sample_repo))
 
@@ -146,6 +155,17 @@ def test_first_global_run_writes_current_and_identified_snapshot(
     assert current_compact["_format_version"] == "4"
     assert current_compact["report_identity"]["report_id"]
     assert current_compact["report_digest"]
+    assert len(pipeline_results) == 1
+    logical_current = current_report_dir(sample_repo)
+    files = pipeline_results[0]["files"]
+    assert files
+    assert len(files) == len(set(files))
+    assert all(Path(path).parent == logical_current for path in files)
+    assert {report_io_path(path) for path in files} == {
+        path for path in current.iterdir() if path.is_file()
+    }
+    assert str(logical_current / "summary.md") in files
+    assert not any(Path(path).name == "report_diff.json" for path in files)
 
 
 def test_automatic_high_risk_layer_has_bound_reports(isolated_dirs, monkeypatch):
@@ -476,8 +496,12 @@ def test_consecutive_global_writes_diff_same_commit_worktree_states(
         }
     }
 
-    io_manager.write_global_reports(first, root, run_id=new_report_run_id())
-    io_manager.write_global_reports(second, root, run_id=new_report_run_id())
+    first_files = io_manager.write_global_reports(first, root, run_id=new_report_run_id())
+    second_files = io_manager.write_global_reports(second, root, run_id=new_report_run_id())
+    current = current_report_dir(root)
+    assert set(first_files) == {str(current / "summary.json"), str(current / "summary.md")}
+    assert set(second_files) == {*first_files, str(current / "report_diff.json")}
+    assert all(report_io_path(path).is_file() for path in second_files)
 
     diff = json.loads((output / "report_diff.json").read_text(encoding="utf-8"))
     assert diff["classification"] == "IMPROVED"
@@ -486,3 +510,37 @@ def test_consecutive_global_writes_diff_same_commit_worktree_states(
     assert diff["current"]["commit_sha"] == "same"
     assert diff["report_diff"]["metrics"]["nodes"]["delta"] == 1
     assert diff["report_diff"]["debt"]["hotspot_count"]["delta"] == -1
+
+
+@pytest.mark.parametrize("failure_location", ["current", "snapshot"])
+def test_global_writer_lists_only_successful_current_writes(isolated_dirs, monkeypatch, failure_location):
+    root = isolated_dirs / "repo"
+    root.mkdir()
+    ensure_repository_identity(root)
+    payload = {"summary": {"metrics": {}}, "cycle_semantics": {"status": "unavailable"}}
+    current = current_report_dir(root)
+    semantic_path = current / "cycle_semantics.json"
+    io_manager.write_global_reports(payload.copy(), root, run_id=new_report_run_id())
+    assert report_io_path(semantic_path).is_file()
+    original_save = io_manager.save_json
+    run_id = new_report_run_id()
+    failed_path = (
+        semantic_path if failure_location == "current"
+        else snapshot_report_dir(root, run_id) / "cycle_semantics.json"
+    )
+    failures = []
+
+    def fail_selected(report, path, **kwargs):
+        if Path(path) == report_io_path(failed_path):
+            failures.append(Path(path))
+            raise OSError("synthetic optional write failure")
+        return original_save(report, path, **kwargs)
+
+    monkeypatch.setattr(io_manager, "save_json", fail_selected)
+    files = io_manager.write_global_reports(payload.copy(), root, run_id=run_id)
+    assert failures == [report_io_path(failed_path)]
+    assert str(current / "summary.json") in files
+    assert str(current / "summary.md") in files
+    assert (str(semantic_path) in files) == (failure_location == "snapshot")
+    assert report_io_path(semantic_path).is_file()
+    assert all(Path(path).parent == current for path in files)

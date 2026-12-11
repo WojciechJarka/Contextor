@@ -98,10 +98,12 @@ def write_global_reports(
     *,
     run_id: str,
     log=None,
-):
-    """Write current and historical FULL reports for one repository."""
+) -> list[str]:
+    """Write FULL reports and return successfully written current paths."""
     repo_name = Path(repo_path).expanduser().resolve().name
-    current_dir = report_io_path(current_report_dir(repo_path))
+    logical_current_dir = current_report_dir(repo_path)
+    current_dir = report_io_path(logical_current_dir)
+    written_files: list[str] = []
     snapshot_dir = report_io_path(snapshot_report_dir(repo_path, run_id))
     if reports_data.get("diff_report") is None:
         reports_data["diff_report"] = _automatic_report_diff(current_dir, reports_data.get("summary"))
@@ -124,16 +126,20 @@ def write_global_reports(
             save_compact_artifact_report(payload, str(current_dir / filename))
         else:
             save_json(payload, str(current_dir / filename), log=log, label=f"{label} report")
+        written_files.append(str(logical_current_dir / filename))
         if key == "summary":
             markdown = _summary_markdown(f"Project report: {repo_name}", payload)
             _save_markdown(markdown, str(current_dir / "summary.md"))
+            written_files.append(str(logical_current_dir / "summary.md"))
         save_json(payload, str(snapshot_dir / filename), log=log, label=f"{label} snapshot")
         if key == "summary":
             _save_markdown(markdown, str(snapshot_dir / "summary.md"))
     if "cycle_semantics" in reports_data:
         try:
             save_json(reports_data["cycle_semantics"], str(current_dir / "cycle_semantics.json"), log=log, label="cycle semantics report")
+            written_files.append(str(logical_current_dir / "cycle_semantics.json"))
             save_json(reports_data["cycle_semantics"], str(snapshot_dir / "cycle_semantics.json"), log=log, label="cycle semantics snapshot")
         except Exception as exc:
             if log:
                 log("Warning: cycle semantics report " "write failed (" + type(exc).__name__ + ").")
+    return written_files
