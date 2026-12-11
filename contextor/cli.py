@@ -15,7 +15,7 @@ from pathlib import Path
 from contextor.core.analysis.full_analysis_coordinator import run_full_analysis_exclusive
 from contextor.core.api.facade import ContextorFacade
 from contextor.core.errors import AnalysisCancelled
-from contextor.core.paths import output_dir
+from contextor.core.paths import repository_output_dir
 
 __version__ = "1.0.4"
 
@@ -51,7 +51,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         metavar="DIR",
-        help="Directory to write reports into (default: the Contextor output directory).",
+        help=(
+            "Base directory for repository-scoped reports "
+            "(default: the Contextor output directory)."
+        ),
     )
 
     parser.add_argument(
@@ -117,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
     if not args.quiet:
-        print(f"[INFO] Reports written to: {output_dir()}")
+        print(f"[INFO] Reports written to: {repository_output_dir(root)}")
 
     for error in errors:
         print(f"[{error.kind}] {error.message}")

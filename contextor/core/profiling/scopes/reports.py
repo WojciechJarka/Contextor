@@ -3,16 +3,23 @@
 import json
 from pathlib import Path
 
-from contextor.core.paths import output_dir
+from contextor.core.paths import current_report_dir, report_io_path
+from contextor.core.repository_identity import RepositoryIdentityError
 
 PRESETS = ("resolve_path", "read_bytes", "json_decode")
 
 
 def run_scope(root: Path, recorder) -> dict[str, object]:
     with recorder.span("resolve_path"):
-        base = output_dir().resolve()
-        path = base / f"{root.name}_summary.json"
-        if path.name != f"{root.name}_summary.json" or path.resolve().parent != base or not path.is_file():
+        try:
+            directory = current_report_dir(root)
+            path = report_io_path(directory / "summary.json")
+            if (
+                not path.is_file()
+                or path.resolve().parent != report_io_path(directory).resolve()
+            ):
+                return {"status": "unavailable", "reason": "summary_report_unavailable"}
+        except (RepositoryIdentityError, OSError, RuntimeError):
             return {"status": "unavailable", "reason": "summary_report_unavailable"}
     try:
         with recorder.span("read_bytes"):

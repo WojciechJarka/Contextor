@@ -7,6 +7,15 @@ import pytest
 from contextor.core.profiling.atomic import AtomicRecorder
 from contextor.core.profiling.scopes import reports, live_ipc, snapshot_metadata
 from contextor.core.live_state.store import LiveStateMetadata
+from contextor.core.paths import (
+    atomic_write,
+    current_report_dir,
+    new_report_run_id,
+    output_dir,
+    report_io_path,
+    snapshot_report_dir,
+)
+from contextor.core.repository_identity import ensure_repository_identity, registry_meta_path
 
 
 def _recorder(scope):
@@ -66,20 +75,85 @@ def test_metadata_mismatch_and_replacement(tmp_path, monkeypatch):
     assert snapshot_metadata.run_scope(root, _recorder("snapshot.metadata"))["status"] == "changed_during_read"
 
 
-def test_reports_missing_and_invalid(tmp_path, monkeypatch):
-    root = tmp_path / "repo"
+def test_reports_missing_and_invalid(isolated_dirs):
+    root = isolated_dirs / "repo"
     root.mkdir()
-    out = tmp_path / "output"
-    out.mkdir()
-    monkeypatch.setattr(reports, "output_dir", lambda: out)
-    assert reports.run_scope(root, _recorder("reports.summary"))["status"] == "unavailable"
-    report = out / "repo_summary.json"
-    report.write_text("{invalid")
-    assert reports.run_scope(root, _recorder("reports.summary"))["status"] == "invalid_data"
-    report.write_text('{"secret": "must-not-return"}')
+    ensure_repository_identity(root)
+    recorder = _recorder("reports.summary")
+    assert reports.run_scope(root, recorder)["status"] == "unavailable"
+    report = report_io_path(current_report_dir(root) / "summary.json")
+    atomic_write(report, "{invalid")
+    assert reports.run_scope(root, recorder)["status"] == "invalid_data"
+    content = b'{"secret": "must-not-return"}'
+    atomic_write(report, content)
+    result = reports.run_scope(root, recorder)
+    assert result == {
+        "status": "ok",
+        "bytes_read": len(content),
+        "json_root_type": "dict",
+        "data_source": "historical_report",
+        "live_binding_verified": False,
+    }
+    assert "secret" not in str(result)
+
+
+def test_reports_probe_isolates_equal_repository_names(isolated_dirs):
+    first = isolated_dirs / "first" / "same"
+    second = isolated_dirs / "second" / "same"
+    for root in (first, second):
+        root.mkdir(parents=True)
+        ensure_repository_identity(root)
+    contents = {first: b'{"value":1}', second: b'["second repository", 2, 3]'}
+    for root, content in contents.items():
+        atomic_write(report_io_path(current_report_dir(root) / "summary.json"), content)
+    for root, expected_type in ((first, "dict"), (second, "list")):
+        result = reports.run_scope(root, _recorder("reports.summary"))
+        assert result["status"] == "ok"
+        assert result["bytes_read"] == len(contents[root])
+        assert result["json_root_type"] == expected_type
+        assert result["data_source"] == "historical_report"
+        assert result["live_binding_verified"] is False
+
+
+def test_reports_probe_does_not_read_legacy_or_snapshots(isolated_dirs):
+    root = isolated_dirs / "repo"
+    root.mkdir()
+    ensure_repository_identity(root)
+    content = b'{"marker":"historical"}'
+    for path in (
+        output_dir() / f"{root.name}_summary.json",
+        snapshot_report_dir(root, new_report_run_id()) / "summary.json",
+    ):
+        atomic_write(report_io_path(path), content)
+    result = reports.run_scope(root, _recorder("reports.summary"))
+    assert result == {"status": "unavailable", "reason": "summary_report_unavailable"}
+    assert not report_io_path(current_report_dir(root)).exists()
+
+
+def test_reports_probe_does_not_register_repository(isolated_dirs):
+    root = isolated_dirs / "repo"
+    root.mkdir()
+    assert registry_meta_path(root) is None
+    result = reports.run_scope(root, _recorder("reports.summary"))
+    assert result == {"status": "unavailable", "reason": "summary_report_unavailable"}
+    assert registry_meta_path(root) is None
+    assert not output_dir().exists()
+
+
+def test_reports_probe_supports_long_output_path(isolated_dirs, monkeypatch):
+    root = isolated_dirs / "repo"
+    root.mkdir()
+    ensure_repository_identity(root)
+    base = isolated_dirs / ("a" * 100) / ("b" * 100) / ("c" * 100)
+    monkeypatch.setenv("CONTEXTOR_OUTPUT_DIR", str(base))
+    path = current_report_dir(root) / "summary.json"
+    assert len(str(path)) > 260
+    content = b'{"marker":"long-path"}'
+    atomic_write(report_io_path(path), content)
     result = reports.run_scope(root, _recorder("reports.summary"))
     assert result["status"] == "ok"
-    assert "secret" not in str(result)
+    assert result["bytes_read"] == len(content)
+    assert result["json_root_type"] == "dict"
 
 
 def test_live_uses_existing_connect_and_only_ping(tmp_path, monkeypatch):
