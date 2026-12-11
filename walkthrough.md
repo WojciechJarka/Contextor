@@ -1,42 +1,52 @@
-# R01.5-A-I1-R1 — infrastruktura logowania semantycznego
+# R01.5-A-I2 — instrumentacja get_project_architecture
 
 ## FINDINGS
 
-CONTRACT_PROVED (izolowany CPython): osłonięte ostrzeżenie nie propaguje wyjątku handlera; short write i wyjątek po zapisaniu prefiksu pozwalają przywrócić poprzedni kompletny wiersz; awaria rollbacku pozwala przenieść plik do .partial, jeśli rename działa. Próba wykonała dokładne funkcje _write_record, _recover_failed_write i _warn_stopped z instrukcji R1 w TemporaryDirectory, bez AppData.
+DIRECT_EVIDENCE: Pobrana instrukcja I2 miała `STATUS: CONTINUE` oraz `WALKTHROUGH_COMMIT: 018f55a40e98533ea689918968851878689f7292`, zgodny z raportem I1-R1. Dokładne anchory w source i testach pasowały do aktualnego checkoutu. Przed zmianą sprawdzono walidator historyczny: przy `validation_error is None` istnieją `payload["semantic_evidence"]`, `available`, `freshness_at_report_generation` i `status` o spodziewanych typach; projekcja selection_error i niedostępny raport mają odrębne ścieżki. Contextor lineage dla właściciela był zbadany w D1; nie powtarzano szerokiej analizy.
 
-CODE_PATH_PROVED: Dodano niezależny moduł semantic_logging, resolver runtime_logs_dir()/semantic i state_dir()/semantic_logging.json. Logger odczytuje T na początku wywołania, T=0 zwraca None, plik powstaje leniwie przy pierwszym emit. Błędy zwykłych Exception zatrzymują recorder bez propagacji do callerów. FULL/probe są wyciszone przez ContextDecorator; CLI profile_worker ustawia marker procesu. Obecna implementacja get_project_architecture nie jest jeszcze instrumentowana.
+CODE_PATH_PROVED: Recorder jest tworzony raz na początku funkcji publicznej, również przy wywołaniu bez wrappera. Wymagane punkty: selection, report_read, cycle_report_validation, cycle_projection, live_lookup, live_derivation_failure, live_overlay, materialization, output_guard, implementation_failure, response. Parametr `log` jest jawnie przekazywany przez prywatne helpery. Przy T=0 warunki `log is not None and log.wants(...)` omijają budowę faktów. Żaden punkt nie czyta ponownie raportu, nie hashuje go ani nie serializuje go dla logowania. Rekordy nie zawierają pełnych raportów ani komunikatów wyjątków. `response` oznacza utworzenie wyniku implementacji, nie dostarczenie klientowi.
+
+CONTRACT_PROVED w zakresie celowanych testów: porównanie wyniku przy T=0 i T>0 obejmuje zwykłą odpowiedź, błędy walidacji, brakujące/niepoprawne raporty, niedostępny LIVE, błąd projekcji, guard `confirmation_required`, awarię storage loggera i błąd implementacji. Test limitu sprawdza pierwsze dwa `report_read` przy T=2. Nie jest to dowód runtime adoption ani pełnej poprawności semantycznej MCP-01.
 
 ## ACTIONS
 
-Zmieniono tylko pliki wymienione niżej. Nie naruszono istniejącego lokalnego audyt.txt. Dopisano odrębne wpisy R01.5-A-I1-R1 do obu rejestrów bez zmiany poprzednich pozycji. Nie commitowano ani nie pushowano source/test/docs.
+Zmieniono pliki I2: `contextor/mcp/tools/get_project_architecture.py`, `tests/conftest.py`, `tests/mcp/tools/test_get_project_architecture_full_reports.py`, `audyt MCP.txt`, `refaktoryzacja MCP.md`. Poprzednie lokalne zmiany I1-R1 w `contextor/core/paths.py`, `contextor/core/semantic_logging.py`, `contextor/core/analysis/profile_runner.py`, `contextor/core/analysis/profile_worker.py`, `contextor/core/profiling/runner.py` i `tests/test_semantic_logging.py` pozostają niecommitowane; ich pełne diffy są ponownie włączone poniżej, aby raport pokazywał cały rzeczywisty diff workspace względem HEAD. Lokalnego `audyt.txt` nie dotknięto i nie włączono do raportu.
 
 ## TEST_RESULT
 
-`.venv\Scripts\python.exe -m pytest tests/test_semantic_logging.py tests/test_profile_runner.py tests/mcp/tools/test_contextor_profile_analysis.py -q --tb=short`: 34 passed in 57.57s. `git diff --check` przed zapisaniem raportu: exit 0, tylko notyfikacje o konwersji LF/CRLF. Po zapisaniu raportu pełny `git diff --check` flaguje dosłownie skopiowane linie diffu w `walkthrough.md` (spacje i tabulatory będące częścią oryginalnego diffu), nie pliki source/test/docs. Nie uruchomiono pełnego suite, profilera ani produkcyjnego FULL.
+Pierwszy przebieg dokładnego celowanego zestawu I2: 158 passed, 1 failed, 2 ostrzeżenia zależności w 11.20s. Failure: `test_semantic_logging_implementation_failure_preserves_existing_error` zgłosił `NameError: snapshot is not defined`, ponieważ patch wstawił nowy blok po przedostatniej asercji istniejącego `test_d4c_graph_drift_marks_semantics_stale`, przenosząc jego ostatnią asercję do nowego testu. To błąd miejsca wstawienia, nie dowód usterki produkcyjnej. Przywrócono oryginalną asercję `snapshot.graph_sha256 == fingerprint_hard_edges(...)` do oryginalnego testu bez zmiany jej treści. Ponowny przebieg wyłącznie dwóch dotkniętych testów: 2 passed, 2 ostrzeżenia w 5.59s. Reszty 158 przechodzących testów nie powtarzano. `git diff --check` dla zmienionych source/test/docs: exit 0; Git podał jedynie notyfikacje LF/CRLF.
 
 ## LIMITATIONS
 
-Nie ma fsync, gwarancji kompletności po awarii procesu/nośnika ani gwarancji skutecznego rollbacku/kwarantanny przy niedostępnym storage. .partial nie jest normalnym JSONL. Przyszły reader musi walidować UTF-8, końcowy LF i wszystkie rekordy. Nawet poprawny plik nie dowodzi ukończenia wywołania. Nie testowano jeszcze instrumentacji get_project_architecture, GUI ani runtime adoption. Zmieniony kod backendu wymaga restartu/reloadu MCP przed oceną świeżej wersji. R01, 01.09/G14 i końcowy PASS pozostają otwarte.
+Nie uruchomiono pełnego pytest, produkcyjnego FULL ani profilera. Nie restartowano backendu; nowy kod serwera wymaga reloadu przed weryfikacją runtime freshness. GUI i pomiar narzutu ON/OFF pozostają otwarte. Brak rekordu nie dowodzi braku zdarzenia (T, błędy logowania). Ustawienie T=0 nadal powoduje odczyt ustawienia przy początku wywołania. 01.09/G14, pozostałe MCP-01 i cały R01 nie są zamknięte.
 
 ## FILES_CHANGED
 
+I2:
+- `contextor/mcp/tools/get_project_architecture.py`
+- `tests/conftest.py`
+- `tests/mcp/tools/test_get_project_architecture_full_reports.py`
+- `audyt MCP.txt`
+- `refaktoryzacja MCP.md`
+
+Wcześniejsze I1-R1, nadal lokalnie zmienione:
 - `contextor/core/paths.py`
 - `contextor/core/semantic_logging.py`
 - `contextor/core/analysis/profile_runner.py`
 - `contextor/core/analysis/profile_worker.py`
 - `contextor/core/profiling/runner.py`
 - `tests/test_semantic_logging.py`
-- `audyt MCP.txt`
-- `refaktoryzacja MCP.md`
 
 ## ACTUAL_DIFF / FULL_DIFF
 
+Pełny rzeczywisty diff workspace względem HEAD, obejmujący I1-R1 i I2. Wpisy I1-R1 w obu rejestrach i pliki infrastruktury są wcześniejszym etapem; obecny I2 dotyczy funkcji narzędzia, fixtures, nowych testów architektury oraz nowych wpisów I2 w rejestrach. Diff zawiera dosłowne spacje i tabulatory oryginalnych linii.
+
 ```diff
 diff --git a/audyt MCP.txt b/audyt MCP.txt
-index 57c833d..4da0ee3 100644
+index 57c833d..04be54c 100644
 --- a/audyt MCP.txt	
 +++ b/audyt MCP.txt	
-@@ -3308,3 +3308,15 @@ AUDITOR DECISION:
+@@ -3308,3 +3308,27 @@ AUDITOR DECISION:
  Zachować i rozbudować istniejące mechanizmy; nie tworzyć automatycznie trzeciego silnika. W przyszłości zapewnić atomowe pomiary rzeczywistych operacji i modularność per MCP tool przy wspólnej infrastrukturze; inclusive/exclusive timing i korelację współbieżności; rozdzielenie producenta/konsumenta; mierzalny overhead; reprodukowalne benchmarki; pasywny odczyt profili; konfigurowalny zwarty output. Nie optymalizować na podstawie niezweryfikowanej interpretacji overlap. Architektura szczegółowa dopiero w syntezie MCP-01–29; dostosowywać profiler do docelowych mechanizmów refaktoryzowanych narzędzi i kontrolować narzut.
  
  === END MCP-29 ===
@@ -52,6 +62,18 @@ index 57c833d..4da0ee3 100644
 +OGRANICZENIA: Bez fsync i gwarancji kompletności po awarii procesu/nośnika; przy nieudanym rollbacku i kwarantannie plik .jsonl może być niekompletny. Ustawienie T=0 nadal wymaga odczytu pliku. Runtime MCP wymaga reloadu przed oceną świeżej wersji. Brak integracji narzędzia i GUI; brak certyfikacji LIVE.
 +
 +=== END R01.5-A-I1-R1 ===
++
++=== R01.5-A-I2 — instrumentacja get_project_architecture (2026-12-11) ===
++
++STATUS: lokalna implementacja i testy celowane, bez certyfikacji runtime. Nie zamyka MCP-01, 01.09/G14 ani R01.
++
++PUNKTY: selection, report_read, cycle_report_validation, cycle_projection, live_lookup, live_derivation_failure, live_overlay, materialization, output_guard, implementation_failure, response. Recorder per bezpośrednie wywołanie funkcji; przekazywany jawnie do prywatnych helperów. T=0 omija budowę faktów; limit pierwszych T udanych zapisów na punkt pozostaje z I1. Nie zmieniono publicznej sygnatury ani formatu odpowiedzi.
++
++DOWODY: Próby T=0 vs T>0 wykazały równoważność odpowiedzi dla sukcesu, walidacji, braków raportów/LIVE, selekcji, guarda i błędu implementacji. Pierwszy przebieg zestawu celowanego: 158 passed, 1 failed z powodu błędnego miejsca wstawienia nowego bloku testów (istniejąca asercja została omyłkowo przeniesiona do nowego testu). Przywrócono ją bez zmiany treści; oba dotknięte testy przeszły w ponownym przebiegu. Pełny diff I2 i ograniczenia są w walkthrough.md etapu R01.5-A-I2.
++
++OGRANICZENIA: Bez suwaka GUI, restartu/adopcji backendu, LIVE i pomiaru kosztu ON/OFF. Brak rekordu nie dowodzi braku zdarzenia. Rekord response oznacza przygotowanie wyniku, nie dostarczenie klientowi. Nie deklarowano końcowego PASS narzędzia.
++
++=== END R01.5-A-I2 ===
 diff --git a/contextor/core/analysis/profile_runner.py b/contextor/core/analysis/profile_runner.py
 index 21c73d9..171f76c 100644
 --- a/contextor/core/analysis/profile_runner.py
@@ -131,11 +153,379 @@ index 24da607..a02a6e8 100644
  def run_probe(repo_path: str | Path, scope: str, presets: list[str], samples: int,
                warmup: int, result_view: str) -> dict[str, object]:
      selected = validate_probe_request(scope, presets, samples, warmup, result_view)
+diff --git a/contextor/mcp/tools/get_project_architecture.py b/contextor/mcp/tools/get_project_architecture.py
+index 1db6183..9d8e1f6 100644
+--- a/contextor/mcp/tools/get_project_architecture.py
++++ b/contextor/mcp/tools/get_project_architecture.py
+@@ -5,6 +5,7 @@ from contextor.core.paths import report_io_path
+ from typing import Any
+ 
+ from contextor.core.analysis.state_manager import module_current_truth
++from contextor.core.semantic_logging import SemanticLog, begin_semantic_log
+ from contextor.mcp import query_helpers
+ from contextor.mcp import report_helpers
+ from contextor.mcp import runtime as mcp_runtime
+@@ -45,6 +46,13 @@ def _error(code: str, **details: Any) -> str:
+     )
+ 
+ 
++def _logged_error(log: SemanticLog | None, code: str, **details: Any) -> str:
++    response = _error(code, **details)
++    if log is not None and log.wants("response"):
++        log.emit("response", status="error", error=code)
++    return response
++
++
+ def _stale_module_truths(state: Any) -> dict[str, dict[str, Any]]:
+     module_names = set(getattr(state, "modules", {}) or {}) | set(
+         getattr(state, "artifacts", {}) or {}
+@@ -89,11 +97,15 @@ def _load_report(
+     root: Path,
+     field: str,
+     suffix: str,
++    *,
++    log: SemanticLog | None = None,
+ ) -> tuple[Any, dict[str, Any]]:
+     filename = suffix
+     try:
+         path = report_helpers.get_canonical_report(root, filename)
+     except Exception as exc:
++        if log is not None and log.wants("report_read"):
++            log.emit("report_read", field=field, outcome="lookup_failed", exception_type=type(exc).__name__)
+         unavailable = {
+             "available": False,
+             "state": "unavailable",
+@@ -110,6 +122,8 @@ def _load_report(
+         }
+ 
+     if path is None:
++        if log is not None and log.wants("report_read"):
++            log.emit("report_read", field=field, outcome="not_found")
+         unavailable = {
+             "available": False,
+             "state": "unavailable",
+@@ -128,6 +142,8 @@ def _load_report(
+     try:
+         payload = json.loads(report_io_path(path).read_text(encoding="utf-8"))
+     except (OSError, json.JSONDecodeError) as exc:
++        if log is not None and log.wants("report_read"):
++            log.emit("report_read", field=field, outcome="read_or_decode_failed", exception_type=type(exc).__name__)
+         unavailable = {
+             "available": False,
+             "state": "invalid",
+@@ -145,6 +161,8 @@ def _load_report(
+         }
+ 
+     payload_bytes = serialized_json_bytes(payload)
++    if log is not None and log.wants("report_read"):
++        log.emit("report_read", field=field, outcome="read", serialized_bytes=payload_bytes)
+     return payload, {
+         "available": True,
+         "field": field,
+@@ -159,15 +177,17 @@ def _load_report(
+ 
+ def _load_report_bundle(
+     root: Path,
++    *,
++    log: SemanticLog | None = None,
+ ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+     reports: dict[str, Any] = {}
+     catalog: dict[str, dict[str, Any]] = {}
+     for field, suffix in _REPORT_FILES:
+-        payload, metadata = _load_report(root, field, suffix)
++        payload, metadata = _load_report(root, field, suffix, log=log)
+         reports[field] = payload
+         catalog[field] = metadata
+     for field, _suffix in _OPTIONAL_REPORT_FILES:
+-        payload, metadata = _load_cycle_semantics_report(root)
++        payload, metadata = _load_cycle_semantics_report(root, log=log)
+         reports[field] = payload
+         catalog[field] = metadata
+     return reports, catalog
+@@ -244,18 +264,32 @@ def _cycle_semantics_report_validation_error(payload: Any) -> str | None:
+     return None
+ 
+ 
+-def _load_cycle_semantics_report(root: Path) -> tuple[Any, dict[str, Any]]:
++def _load_cycle_semantics_report(
++    root: Path, *, log: SemanticLog | None = None,
++) -> tuple[Any, dict[str, Any]]:
+     payload, metadata = _load_report(
+-        root, "cycle_semantics", "cycle_semantics.json"
++        root, "cycle_semantics", "cycle_semantics.json", log=log
+     )
+     metadata = dict(metadata)
+     metadata["historical_only"] = True
+     metadata["report_live_binding_verified"] = False
+     if metadata.get("available") is not True:
++        if log is not None and log.wants("cycle_report_validation"):
++            log.emit("cycle_report_validation", outcome="not_evaluated", read_state=metadata.get("state"))
+         return payload, metadata
+     validation_error = _cycle_semantics_report_validation_error(payload)
+     if validation_error is None:
+         metadata["state"] = "available"
++        if log is not None and log.wants("cycle_report_validation"):
++            evidence = payload["semantic_evidence"]
++            log.emit(
++                "cycle_report_validation",
++                outcome="valid_structure",
++                report_status=payload["status"],
++                evidence_available=evidence["available"],
++                freshness_at_report_generation=evidence["freshness_at_report_generation"],
++                report_live_binding_verified=False,
++            )
+         return payload, metadata
+     invalid = {
+         "available": False,
+@@ -263,13 +297,19 @@ def _load_cycle_semantics_report(root: Path) -> tuple[Any, dict[str, Any]]:
+         "reason": validation_error,
+     }
+     metadata.update(invalid)
++    if log is not None and log.wants("cycle_report_validation"):
++        log.emit("cycle_report_validation", outcome="invalid", validation_error=validation_error)
+     return invalid, metadata
+ 
+ 
+-def _live_state_overlay(root: Path) -> dict[str, Any]:
++def _live_state_overlay(
++    root: Path, *, log: SemanticLog | None = None,
++) -> dict[str, Any]:
+     try:
+         engine = mcp_runtime.get_or_init_engine(root)
+     except Exception as exc:
++        if log is not None and log.wants("live_lookup"):
++            log.emit("live_lookup", outcome="lookup_failed", exception_type=type(exc).__name__)
+         semantic_diagnostics = live_cycle_semantic_diagnostics(
+             None,
+             None,
+@@ -286,6 +326,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
+ 
+     state = getattr(engine, "state", None) if engine is not None else None
+     if state is None:
++        if log is not None and log.wants("live_lookup"):
++            log.emit("live_lookup", outcome="no_state")
+         return {
+             "available": False,
+             "state": "unavailable",
+@@ -296,9 +338,14 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
+             ),
+         }
+ 
++    if log is not None and log.wants("live_lookup"):
++        log.emit("live_lookup", outcome="state_returned")
++
+     try:
+         diag = diagnostics_summary(root, state)
+     except Exception as exc:
++        if log is not None and log.wants("live_derivation_failure"):
++            log.emit("live_derivation_failure", stage="diagnostics_summary", exception_type=type(exc).__name__)
+         diag = {
+             "available": False,
+             "state": "unavailable",
+@@ -312,6 +359,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
+             engine=engine,
+         )
+     except Exception as exc:
++        if log is not None and log.wants("live_derivation_failure"):
++            log.emit("live_derivation_failure", stage="state_freshness", exception_type=type(exc).__name__)
+         freshness = {
+             "canonical_state": (
+                 "stale"
+@@ -362,6 +411,8 @@ def _live_state_overlay(root: Path) -> dict[str, Any]:
+             engine=engine,
+         )
+     except Exception as exc:
++        if log is not None and log.wants("live_derivation_failure"):
++            log.emit("live_derivation_failure", stage="cycle_semantic_diagnostics", exception_type=type(exc).__name__)
+         revision = (
+             freshness.get("canonical_revision")
+             if isinstance(freshness, dict)
+@@ -467,16 +518,17 @@ def get_project_architecture(
+     cycle_semantics_view: str = "full",
+     cycle_semantics_component: str | None = None,
+ ) -> str:
++    log = begin_semantic_log(get_project_architecture.__name__)
+     if fields is not None and (
+         not isinstance(fields, list)
+         or any(not isinstance(field, str) for field in fields)
+     ):
+-        return _error(
++        return _logged_error(log,
+             "invalid_fields",
+             expected="array of project report field names or null",
+         )
+     if not isinstance(allow_large_output, bool):
+-        return _error(
++        return _logged_error(log,
+             "invalid_allow_large_output",
+             expected="boolean",
+         )
+@@ -486,7 +538,7 @@ def get_project_architecture(
+         "diagnostic",
+         "full",
+     }:
+-        return _error(
++        return _logged_error(log,
+             "invalid_cycle_semantics_view",
+             allowed_views=["overview", "diagnostic", "full"],
+         )
+@@ -494,7 +546,7 @@ def get_project_architecture(
+         not isinstance(cycle_semantics_component, str)
+         or not cycle_semantics_component.strip()
+     ):
+-        return _error(
++        return _logged_error(log,
+             "invalid_cycle_semantics_component",
+             expected="non-empty canonical module identity or null",
+         )
+@@ -510,7 +562,7 @@ def get_project_architecture(
+         selected_fields = list(dict.fromkeys(fields))
+         unknown_fields = sorted(set(selected_fields) - set(allowed_fields))
+         if unknown_fields:
+-            return _error(
++            return _logged_error(log,
+                 "unsupported_fields",
+                 unknown_fields=unknown_fields,
+                 allowed_fields=allowed_fields,
+@@ -520,7 +572,7 @@ def get_project_architecture(
+         cycle_semantics_view != "full"
+         or cycle_semantics_component is not None
+     ):
+-        return _error(
++        return _logged_error(log,
+             "invalid_selection",
+             reason=(
+                 "cycle_semantics_view and cycle_semantics_component "
+@@ -532,13 +584,23 @@ def get_project_architecture(
+         and cycle_semantics_view == "full"
+         and cycle_semantics_component is not None
+     ):
+-        return _error(
++        return _logged_error(log,
+             "invalid_selection",
+             reason="cycle_semantics_component requires overview or diagnostic view.",
+         )
+ 
++    if log is not None and log.wants("selection"):
++        log.emit(
++            "selection",
++            repository=str(root),
++            selected_fields=selected_fields,
++            allow_large_output=allow_large_output,
++            cycle_semantics_view=cycle_semantics_view,
++            component_requested=cycle_semantics_component is not None,
++        )
++
+     try:
+-        reports, catalog = _load_report_bundle(root)
++        reports, catalog = _load_report_bundle(root, log=log)
+         if "cycle_semantics" in selected_fields:
+             semantic_report, selection_error = project_historical_cycle_semantics(
+                 reports["cycle_semantics"],
+@@ -547,15 +609,53 @@ def get_project_architecture(
+             )
+             if selection_error is not None:
+                 error = selection_error.pop("error")
+-                return _error(error, **selection_error)
++                if log is not None and log.wants("cycle_projection"):
++                    log.emit(
++                        "cycle_projection",
++                        outcome="selection_error",
++                        view=cycle_semantics_view,
++                        error=error,
++                        projection_truncated=selection_error.get("projection_truncated"),
++                    )
++                return _logged_error(log, error, **selection_error)
+             reports["cycle_semantics"] = semantic_report
+-        live_state = _live_state_overlay(root)
++            if log is not None and log.wants("cycle_projection"):
++                log.emit(
++                    "cycle_projection",
++                    outcome="returned",
++                    view=cycle_semantics_view,
++                    component_requested=cycle_semantics_component is not None,
++                )
++        live_state = _live_state_overlay(root, log=log)
++        if log is not None and log.wants("live_overlay"):
++            freshness = live_state.get("state_freshness")
++            semantic_diagnostics = live_state.get("cycle_semantic_diagnostics")
++            stale_modules = live_state.get("parse_stale_modules")
++            log.emit(
++                "live_overlay",
++                available=live_state.get("available"),
++                canonical_state=freshness.get("canonical_state") if isinstance(freshness, dict) else None,
++                canonical_revision=freshness.get("canonical_revision") if isinstance(freshness, dict) else None,
++                provenance=freshness.get("provenance") if isinstance(freshness, dict) else None,
++                workspace_sync=freshness.get("workspace_sync") if isinstance(freshness, dict) else None,
++                module_count=live_state.get("module_count"),
++                resync_required=live_state.get("resync_required"),
++                parse_stale_count=len(stale_modules) if isinstance(stale_modules, dict) else None,
++                cycle_semantic_status=semantic_diagnostics.get("status") if isinstance(semantic_diagnostics, dict) else None,
++            )
+         result = _build_payload(
+             selected_fields=selected_fields,
+             reports=reports,
+             catalog=catalog,
+             live_state=live_state,
+         )
++        if log is not None and log.wants("materialization"):
++            log.emit(
++                "materialization",
++                status=result["status"],
++                report_bundle_state=result["report_bundle_state"],
++                selected_fields=selected_fields,
++            )
+         serialized = json.dumps(
+             result,
+             indent=2,
+@@ -580,9 +680,21 @@ def get_project_architecture(
+             warning_threshold_bytes=PROJECT_ARCHITECTURE_DIRECT_BYTES,
+         )
+         if guarded == serialized:
++            if log is not None and log.wants("output_guard"):
++                log.emit("output_guard", outcome="direct", allow_large_output=allow_large_output)
++            if log is not None and log.wants("response"):
++                log.emit("response", status=result["status"])
+             return serialized
+ 
+         warning = json.loads(guarded)
++        if log is not None and log.wants("output_guard"):
++            log.emit(
++                "output_guard",
++                outcome="guarded",
++                status=warning.get("status"),
++                estimated_output_bytes=warning.get("estimated_output_bytes"),
++                warning_threshold_bytes=warning.get("warning_threshold_bytes"),
++            )
+         retry = {
+             "fields": selected_fields,
+             "allow_large_output": True,
+@@ -603,13 +715,18 @@ def get_project_architecture(
+                 "retry": retry,
+             }
+         )
+-        return json.dumps(
++        response = json.dumps(
+             warning,
+             indent=2,
+             ensure_ascii=False,
+         )
++        if log is not None and log.wants("response"):
++            log.emit("response", status=warning.get("status"))
++        return response
+     except Exception as exc:
+-        return _error(
++        if log is not None and log.wants("implementation_failure"):
++            log.emit("implementation_failure", exception_type=type(exc).__name__)
++        return _logged_error(log,
+             "project_architecture_failed",
+             detail=str(exc),
+         )
 diff --git a/refaktoryzacja MCP.md b/refaktoryzacja MCP.md
-index b7f6694..aba3206 100644
+index b7f6694..96e17ee 100644
 --- a/refaktoryzacja MCP.md	
 +++ b/refaktoryzacja MCP.md	
-@@ -696,3 +696,11 @@ R01-I1 ma PASS implementacyjny. `contextor/core/report_identity.py` wiąże rapo
+@@ -696,3 +696,19 @@ R01-I1 ma PASS implementacyjny. `contextor/core/report_identity.py` wiąże rapo
  Celowany projektowy CPython 3.15.2: 117 testów przeszło (2 ostrzeżenia zależności); późniejszy celowany przebieg trzech modułów po uzupełnieniu regresji GUI: 68 testów przeszło (te same 2 ostrzeżenia). Pokryto ścisłą granicę JSON, integralność treści, podstawienie indeksu, repozytoria z identycznymi tekstowymi ID, rzeczywiste usunięcie ID przez GC, selekcję MCP i GUI oraz admission current/snapshot FULL i layer. Pełnego suite ani produkcyjnego FULL nie uruchamiano.
  
  Otwarte ograniczenia: runtime MCP nie został przeładowany ani zweryfikowany; PASS implementacyjny nie jest certyfikacją LIVE. R01-I1 wiąże raport compact z repozytorium i historycznym katalogiem ID, lecz nie izoluje całej przestrzeni plików output ani pozostałych rodzajów raportów. Wspólne current/snapshot i basename lookup pozostają przedmiotem R01-I2 discovery. Klasyfikacje źródłowe w traceability pozostają bez zmian; ta sekcja nie zamyka całego R01.
@@ -147,6 +537,232 @@ index b7f6694..aba3206 100644
 +Dowód przedimplementacyjny na lokalnym CPythonie: wyjątek handlera nie propaguje się przez chronioną emisję ostrzeżenia; short write i wyjątek po zapisaniu prefiksu przywracają poprzedni kompletny wiersz; awaria rollbacku kieruje do .partial, jeśli rename działa. Celowane testy: 34 passed. Szczegóły i pełne diffy: walkthrough.md etapu R01.5-A-I1-R1.
 +
 +Otwarte: instrumentacja punktów get_project_architecture, GUI, restart/adopcja runtime, LIVE i koszt ON/OFF. Nie ma gwarancji kompletności logu po awarii procesu, dysku lub jednoczesnej awarii rollbacku i kwarantanny. 01.09/G14 oraz cały R01 pozostają otwarte; logowanie semantyczne nie zastępuje profilera.
++
++## R01.5-A-I2 — instrumentacja get_project_architecture
++
++Status: lokalnie zaimplementowano logowanie decyzji dla MCP-01 przez recorder tworzony na początku bezpośredniego wywołania. Prywatne helpery otrzymują go jawnie. Punkty obejmują selekcję, odczyt raportów, walidację historycznego cycle_semantics, projekcję, LIVE lookup/derivation/overlay, materializację, guard, błędy i przygotowanie odpowiedzi. Nie loguje się pełnych raportów ani surowych komunikatów wyjątków. Publiczna sygnatura i odpowiedzi pozostają bez zmian według testów celowanych.
++
++W pierwszym przebiegu 158 testów przeszło, jeden zawiódł przez błędne miejsce wstawienia nowego bloku testów: pierwotna asercja `snapshot.graph_sha256` znalazła się w nowym teście. Przywrócono ją do istniejącego testu bez zmiany treści; oba dotknięte testy przeszły potem. Pełny zestaw nie był powtarzany. `git diff --check` dla plików I2 przeszedł. Pełny diff I2 i wynik są w walkthrough.md etapu R01.5-A-I2.
++
++Otwarte: suwak GUI, restart/adopcja runtime, LIVE i koszt loggera. Instrumentacja nie rozwiązuje pozostałych punktów MCP-01 ani 01.09/G14 i nie zamyka R01. Brak rekordu może wynikać z limitu T lub awarii loggera; nawet rekord response nie potwierdza dostarczenia odpowiedzi klientowi.
+diff --git a/tests/conftest.py b/tests/conftest.py
+index c4a3673..9679a31 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -14,6 +14,13 @@ from tests.registry_process_isolation import isolated_registry_root
+ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ 
+ 
++@pytest.fixture(autouse=True)
++def suppress_semantic_logging_in_tests(monkeypatch):
++    from contextor.core.semantic_logging import SEMANTIC_LOG_SUPPRESSION_ENV
++
++    monkeypatch.setenv(SEMANTIC_LOG_SUPPRESSION_ENV, "1")
++
++
+ def pytest_configure(config):
+     config.addinivalue_line(
+         "markers", "protected_storage: exercise real protected Windows storage resolvers"
+diff --git a/tests/mcp/tools/test_get_project_architecture_full_reports.py b/tests/mcp/tools/test_get_project_architecture_full_reports.py
+index 02c63ff..8e02727 100644
+--- a/tests/mcp/tools/test_get_project_architecture_full_reports.py
++++ b/tests/mcp/tools/test_get_project_architecture_full_reports.py
+@@ -162,6 +162,29 @@ def _read_architecture(tmp_path, **kwargs):
+     return json.loads(asyncio.run(mcp_server.get_project_architecture.fn(repo_path=str(tmp_path), **kwargs)))
+ 
+ 
++@pytest.fixture
++def semantic_capture(isolated_dirs, monkeypatch, suppress_semantic_logging_in_tests):
++    from contextor.core import semantic_logging as sl
++    monkeypatch.delenv(sl.SEMANTIC_LOG_SUPPRESSION_ENV, raising=False)
++    return sl
++
++
++def _semantic_records():
++    from contextor.core.paths import semantic_logs_dir
++    path, = semantic_logs_dir().glob("*.jsonl")
++    raw = path.read_bytes()
++    assert raw.endswith(b"\n")
++    rows = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
++    assert [row["sequence"] for row in rows] == list(range(1, len(rows) + 1))
++    assert len({row["invocation_id"] for row in rows}) == 1
++    assert {row["tool"] for row in rows} == {"get_project_architecture"}
++    return rows
++
++
++def _point_facts(rows, point):
++    return [row["facts"] for row in rows if row["point"] == point]
++
++
+ def test_get_project_architecture_returns_lossless_global_report_bundle_under_50k(
+     tmp_path,
+     monkeypatch,
+@@ -939,6 +962,165 @@ def test_d4c_graph_drift_marks_semantics_stale():
+     assert snapshot.graph_sha256 == fingerprint_hard_edges({"pkg.a": {"pkg.b"}, "pkg.b": {"pkg.a"}})
+ 
+ 
++def test_semantic_logging_preserves_response_and_records_decisions(tmp_path, monkeypatch, semantic_capture):
++    from contextor.core.paths import semantic_logs_dir
++    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": _historical_report()})
++    call = architecture_tool.get_project_architecture
++    options = dict(fields=["summary", "cycle_semantics"], cycle_semantics_view="overview")
++    semantic_capture.save_sample_limit(0)
++    baseline = call(str(tmp_path), **options)
++    assert not semantic_logs_dir().exists()
++    semantic_capture.save_sample_limit(100)
++    assert call(str(tmp_path), **options) == baseline
++    rows = _semantic_records()
++    output = json.loads(baseline)
++    assert _point_facts(rows, "selection")[0]["selected_fields"] == output["selected_fields"]
++    reads = _point_facts(rows, "report_read")
++    assert [r["field"] for r in reads] == list(output["report_catalog"])
++    assert all(r["outcome"] == "read" for r in reads)
++    assert all(r["serialized_bytes"] == output["report_catalog"][r["field"]]["serialized_bytes"] for r in reads)
++    validation, = _point_facts(rows, "cycle_report_validation")
++    assert validation["outcome"] == "valid_structure"
++    assert validation["report_status"] == output["reports"]["cycle_semantics"]["status"]
++    assert validation["report_live_binding_verified"] is False
++    assert _point_facts(rows, "cycle_projection") == [{"outcome": "returned", "view": "overview", "component_requested": False}]
++    assert _point_facts(rows, "live_lookup") == [{"outcome": "state_returned"}]
++    assert _point_facts(rows, "live_overlay")[0]["canonical_revision"] == 77
++    assert _point_facts(rows, "materialization")[0]["status"] == output["status"]
++    assert _point_facts(rows, "output_guard")[0]["outcome"] == "direct"
++    assert _point_facts(rows, "response") == [{"status": output["status"]}]
++
++
++def test_semantic_logging_limit_applies_per_point_through_registered_tool(tmp_path, monkeypatch, semantic_capture):
++    _install_runtime(tmp_path, monkeypatch, _small_bundle())
++    semantic_capture.save_sample_limit(2)
++    result = _read_architecture(tmp_path, fields=[])
++    rows = _semantic_records()
++    assert result["status"] == "ok"
++    assert [r["field"] for r in _point_facts(rows, "report_read")] == list(_REPORT_SUFFIXES)[:2]
++    assert _point_facts(rows, "cycle_report_validation") == [{"outcome": "not_evaluated", "read_state": "unavailable"}]
++    assert _point_facts(rows, "response") == [{"status": "ok"}]
++
++
++@pytest.mark.parametrize("options,code", [
++    ({"fields": "summary"}, "invalid_fields"),
++    ({"allow_large_output": 1}, "invalid_allow_large_output"),
++    ({"cycle_semantics_view": "wrong"}, "invalid_cycle_semantics_view"),
++    ({"cycle_semantics_component": ""}, "invalid_cycle_semantics_component"),
++    ({"fields": ["not_supported"]}, "unsupported_fields"),
++    ({"fields": [], "cycle_semantics_view": "overview"}, "invalid_selection"),
++    ({"fields": ["cycle_semantics"], "cycle_semantics_component": "pkg.a"}, "invalid_selection"),
++])
++def test_semantic_logging_validation_error_does_not_acquire_reports(tmp_path, monkeypatch, semantic_capture, options, code):
++    def forbidden(*args, **kwargs):
++        pytest.fail("invalid request must not acquire reports")
++    monkeypatch.setattr(architecture_tool.report_helpers, "get_canonical_report", forbidden)
++    semantic_capture.save_sample_limit(0)
++    baseline = architecture_tool.get_project_architecture(str(tmp_path), **options)
++    semantic_capture.save_sample_limit(1)
++    assert architecture_tool.get_project_architecture(str(tmp_path), **options) == baseline
++    rows = _semantic_records()
++    assert json.loads(baseline)["error"] == code
++    assert [r["point"] for r in rows] == ["response"]
++    assert _point_facts(rows, "response") == [{"status": "error", "error": code}]
++
++
++def test_semantic_logging_report_failures_and_live_unavailability(tmp_path, monkeypatch, semantic_capture):
++    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": {"invalid": True}})
++    (tmp_path / "structure.json").write_text("{", encoding="utf-8")
++    original_lookup = architecture_tool.report_helpers.get_canonical_report
++    def lookup(root, filename):
++        if filename == "summary.json":
++            raise OSError("private lookup detail")
++        if filename == "name_collisions.json":
++            return None
++        return original_lookup(root, filename)
++    monkeypatch.setattr(architecture_tool.report_helpers, "get_canonical_report", lookup)
++    def fail_live(root):
++        raise OSError("private live detail")
++    monkeypatch.setattr(architecture_tool.mcp_runtime, "get_or_init_engine", fail_live)
++    call = architecture_tool.get_project_architecture
++    semantic_capture.save_sample_limit(0)
++    baseline = call(str(tmp_path))
++    semantic_capture.save_sample_limit(100)
++    assert call(str(tmp_path)) == baseline
++    rows = _semantic_records()
++    reads = {r["field"]: r for r in _point_facts(rows, "report_read")}
++    assert reads["summary"]["outcome"] == "lookup_failed"
++    assert reads["structure"]["outcome"] == "read_or_decode_failed"
++    assert reads["name_collisions"]["outcome"] == "not_found"
++    assert _point_facts(rows, "cycle_report_validation")[0]["outcome"] == "invalid"
++    assert _point_facts(rows, "live_lookup") == [{"outcome": "lookup_failed", "exception_type": "OSError"}]
++    assert _point_facts(rows, "live_overlay")[0]["canonical_revision"] is None
++    assert _point_facts(rows, "response") == [{"status": "partial"}]
++    assert "private lookup detail" not in json.dumps(rows)
++    assert "private live detail" not in json.dumps(rows)
++
++
++def test_semantic_logging_projection_error_stops_before_live(tmp_path, monkeypatch, semantic_capture):
++    _install_runtime(tmp_path, monkeypatch, {**_small_bundle(), "cycle_semantics": _historical_report()})
++    def forbidden(*args, **kwargs):
++        pytest.fail("projection error must stop before LIVE")
++    monkeypatch.setattr(architecture_tool.mcp_runtime, "get_or_init_engine", forbidden)
++    options = dict(fields=["cycle_semantics"], cycle_semantics_view="overview", cycle_semantics_component="not.present")
++    semantic_capture.save_sample_limit(0)
++    baseline = architecture_tool.get_project_architecture(str(tmp_path), **options)
++    semantic_capture.save_sample_limit(100)
++    assert architecture_tool.get_project_architecture(str(tmp_path), **options) == baseline
++    rows = _semantic_records()
++    assert json.loads(baseline)["error"] == "component_not_in_projection"
++    assert _point_facts(rows, "cycle_projection")[0]["outcome"] == "selection_error"
++    assert not _point_facts(rows, "live_lookup")
++    assert _point_facts(rows, "response") == [{"status": "error", "error": "component_not_in_projection"}]
++
++
++def test_semantic_logging_guard_is_not_semantic_failure(tmp_path, monkeypatch, semantic_capture):
++    reports = _small_bundle()
++    reports["graph_analytics"] = {"payload": "x" * 60000}
++    _install_runtime(tmp_path, monkeypatch, reports)
++    semantic_capture.save_sample_limit(0)
++    baseline = architecture_tool.get_project_architecture(str(tmp_path))
++    semantic_capture.save_sample_limit(100)
++    assert architecture_tool.get_project_architecture(str(tmp_path)) == baseline
++    rows = _semantic_records()
++    assert _point_facts(rows, "materialization")[0]["status"] == "ok"
++    guard, = _point_facts(rows, "output_guard")
++    assert guard["outcome"] == "guarded"
++    assert guard["estimated_output_bytes"] == json.loads(baseline)["estimated_output_bytes"]
++    assert _point_facts(rows, "response") == [{"status": "confirmation_required"}]
++
++
++def test_semantic_logging_storage_failure_and_profile_do_not_change_output(tmp_path, monkeypatch, semantic_capture):
++    from contextor.core.paths import semantic_logs_dir
++    _install_runtime(tmp_path, monkeypatch, _small_bundle())
++    call = architecture_tool.get_project_architecture
++    semantic_capture.save_sample_limit(0)
++    baseline = call(str(tmp_path))
++    semantic_capture.save_sample_limit(100)
++    with semantic_capture.suppress_semantic_logging():
++        assert call(str(tmp_path)) == baseline
++    assert not semantic_logs_dir().exists()
++    def fail_storage():
++        raise OSError("private log error")
++    monkeypatch.setattr(semantic_capture, "semantic_logs_dir", fail_storage)
++    assert call(str(tmp_path)) == baseline
++    assert not semantic_logs_dir().exists()
++
++
++def test_semantic_logging_implementation_failure_preserves_existing_error(tmp_path, monkeypatch, semantic_capture):
++    def fail(*args, **kwargs):
++        raise RuntimeError("private implementation detail")
++    monkeypatch.setattr(architecture_tool, "_load_report_bundle", fail)
++    semantic_capture.save_sample_limit(0)
++    baseline = architecture_tool.get_project_architecture(str(tmp_path))
++    semantic_capture.save_sample_limit(1)
++    assert architecture_tool.get_project_architecture(str(tmp_path)) == baseline
++    rows = _semantic_records()
++    assert _point_facts(rows, "implementation_failure") == [{"exception_type": "RuntimeError"}]
++    assert _point_facts(rows, "response") == [{"status": "error", "error": "project_architecture_failed"}]
++    assert "private implementation detail" not in json.dumps(rows)
++
++
+ def test_d4c_semantic_stale_independent_of_cycles():
+     state = _semantic_state(marker="stale")
+     assert query_helpers._cycle_semantics_family_freshness(state, generation_coherent=True) == "stale"
 diff --git a/contextor/core/semantic_logging.py b/contextor/core/semantic_logging.py
 new file mode 100644
 --- /dev/null
@@ -332,7 +948,7 @@ new file mode 100644
 +
 +
 +@pytest.fixture(autouse=True)
-+def isolated_semantic_settings(isolated_dirs, monkeypatch):
++def isolated_semantic_settings(isolated_dirs, monkeypatch, suppress_semantic_logging_in_tests):
 +    monkeypatch.delenv(sl.SEMANTIC_LOG_SUPPRESSION_ENV, raising=False)
 +
 +
@@ -615,7 +1231,7 @@ new file mode 100644
 
 ## NEXT_STEP
 
-GPT Web: sprawdź każdy diff i kontrakt błędów; następnie zleć dokładne punkty semantyczne get_project_architecture albo korektę I1-R1. Nie zamykaj instrumentacji ani GUI na podstawie tych testów.
+GPT Web: oceń I2 na podstawie kodu i testów; wskaż poprawkę, jeśli dowody są niewystarczające, albo zleć następny etap GUI. Nie deklaruj FINAL PASS przed runtime adoption i weryfikacją pozostałych wymagań narzędzia.
 
 TEN TU OSTATNI WPIS ZAWSZE I BEZ WYJĄTKU MUSI BYĆ OBECNY U DOŁU NINIEJSZEGO WALKTHROUGH BO TO METAINSTRUKCJA DLA AGENTA GPT WEBOWEGO (NIE DLA AGENTA CODEX):
 
