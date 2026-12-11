@@ -40,6 +40,7 @@ from contextor.core.runtime_trace import capture_trace_events, trace_operation
 from contextor.core.live_state.ipc import CanonicalLiveServer, LiveStateClient
 from contextor.mcp import analysis_jobs
 from contextor.mcp import runtime as mcp_runtime
+from tests.registry_process_isolation import isolated_registry_process
 
 
 def test_desktop_history_success_visible_via_mcp(tmp_path):
@@ -373,7 +374,8 @@ def test_scoped_facade_excludes_cross_process_canonical_writer(
 
     def body(*_args, **_kwargs):
         results = context.Queue()
-        process = context.Process(
+        process = isolated_registry_process(
+            context,
             target=_worker_try_writer_kind,
             args=(str(repo), writer_kind, results),
         )
@@ -1055,7 +1057,8 @@ def test_cross_process_os_lock_and_process_death_recovery(tmp_path: Path, isolat
     results_c = ctx.Queue()
 
     # 1. Process A acquires repo1
-    p_a = ctx.Process(
+    p_a = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo1), "proc_a", ready_a, results_a, 15.0),
     )
@@ -1067,7 +1070,8 @@ def test_cross_process_os_lock_and_process_death_recovery(tmp_path: Path, isolat
         assert res_a["status"] == "acquired", f"Process A failed to acquire repo1: {res_a}"
 
         # 2. Process B attempts repo1 while A is alive -> busy
-        p_b1 = ctx.Process(
+        p_b1 = isolated_registry_process(
+            ctx,
             target=_worker_try_acquire,
             args=(str(repo1), "proc_b1", 0.5, results_b1),
         )
@@ -1078,7 +1082,8 @@ def test_cross_process_os_lock_and_process_death_recovery(tmp_path: Path, isolat
         assert res_b1["status"] == "busy", f"Process B1 was not blocked: {res_b1}"
 
         # 3. Process C attempts repo2 (different repo) concurrently -> succeeds immediately
-        p_c = ctx.Process(
+        p_c = isolated_registry_process(
+            ctx,
             target=_worker_try_acquire,
             args=(str(repo2), "proc_c", 1.0, results_c),
         )
@@ -1093,7 +1098,8 @@ def test_cross_process_os_lock_and_process_death_recovery(tmp_path: Path, isolat
         p_a.join(timeout=3.0)
 
         # 5. Process B attempts repo1 now -> OS automatically unlocked, acquires without unlinking lock file!
-        p_b2 = ctx.Process(
+        p_b2 = isolated_registry_process(
+            ctx,
             target=_worker_try_acquire,
             args=(str(repo1), "proc_b2", 2.0, results_b2),
         )
@@ -1120,7 +1126,8 @@ def test_live_owner_is_reported_and_cannot_be_stolen(tmp_path: Path, isolated_di
     ready_a = ctx.Event()
     results_a = ctx.Queue()
     results_b = ctx.Queue()
-    p_a = ctx.Process(
+    p_a = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo), "live_owner", ready_a, results_a, 15.0),
     )
@@ -1130,7 +1137,8 @@ def test_live_owner_is_reported_and_cannot_be_stolen(tmp_path: Path, isolated_di
         assert ready_a.wait(timeout=15.0)
         assert results_a.get(timeout=2.0)["status"] == "acquired"
 
-        p_b = ctx.Process(
+        p_b = isolated_registry_process(
+            ctx,
             target=_worker_try_acquire_with_log,
             args=(str(repo), "contender", 0.5, results_b),
         )
@@ -1162,7 +1170,8 @@ def test_live_owner_with_no_timeout_is_not_treated_as_unknown(
     results_a = ctx.Queue()
     results_b = ctx.Queue()
     active_owner_b = ctx.Event()
-    p_a = ctx.Process(
+    p_a = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo), "live_owner", ready_a, results_a, 15.0),
     )
@@ -1173,7 +1182,8 @@ def test_live_owner_with_no_timeout_is_not_treated_as_unknown(
         assert ready_a.wait(timeout=15.0)
         assert results_a.get(timeout=2.0)["status"] == "acquired"
 
-        p_b = ctx.Process(
+        p_b = isolated_registry_process(
+            ctx,
             target=_worker_try_acquire_with_log,
             args=(str(repo), "contender", None, results_b, active_owner_b),
         )
@@ -1298,7 +1308,8 @@ def test_orphan_recovery_is_atomic_for_two_contenders(
     ctx = multiprocessing.get_context("spawn")
     ready_a = ctx.Event()
     results_a = ctx.Queue()
-    p_a = ctx.Process(
+    p_a = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo), "orphan_owner", ready_a, results_a, 15.0),
     )
@@ -1308,7 +1319,8 @@ def test_orphan_recovery_is_atomic_for_two_contenders(
     release_event = ctx.Event()
     results = ctx.Queue()
     contenders = [
-        ctx.Process(
+        isolated_registry_process(
+            ctx,
             target=_worker_race_for_orphan_recovery,
             args=(str(repo), f"contender_{index}", start_event, release_event, results),
         )
@@ -1333,7 +1345,11 @@ def test_orphan_recovery_is_atomic_for_two_contenders(
     finally:
         release_event.set()
         for contender in contenders:
-            contender.join(timeout=3.0)
+            if contender.pid is not None:
+                contender.join(timeout=3.0)
+                if contender.is_alive():
+                    contender.terminate()
+                    contender.join(timeout=3.0)
         if p_a.is_alive():
             p_a.terminate()
             p_a.join(timeout=3.0)
@@ -1583,13 +1599,14 @@ def test_exception_in_analysis_releases_lease(tmp_path: Path):
     assert executed is True
 
 
-def test_waiting_full_analysis_runs_before_next_live_mutation(tmp_path: Path):
+def test_waiting_full_analysis_runs_before_next_live_mutation(tmp_path: Path, isolated_dirs):
     repo = tmp_path / "repo_admission_order"
     repo.mkdir()
     ctx = multiprocessing.get_context("spawn")
     ready = ctx.Event()
     results = ctx.Queue()
-    holder = ctx.Process(
+    holder = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo), "mutation_a", ready, results, 30.0),
     )
@@ -1646,17 +1663,20 @@ def test_waiting_full_analysis_runs_before_next_live_mutation(tmp_path: Path):
         if holder.is_alive():
             holder.terminate()
         holder.join(timeout=3)
-        full_thread.join(timeout=5)
-        mutation_thread.join(timeout=5)
+        if full_thread.ident is not None:
+            full_thread.join(timeout=5)
+        if mutation_thread.ident is not None:
+            mutation_thread.join(timeout=5)
 
 
-def test_admission_timeout_does_not_leak_locks(tmp_path: Path):
+def test_admission_timeout_does_not_leak_locks(tmp_path: Path, isolated_dirs):
     repo = tmp_path / "repo_admission_timeout"
     repo.mkdir()
     ctx = multiprocessing.get_context("spawn")
     ready = ctx.Event()
     results = ctx.Queue()
-    holder = ctx.Process(
+    holder = isolated_registry_process(
+        ctx,
         target=_worker_os_lock_hold,
         args=(str(repo), "a", ready, results, 30.0),
     )
@@ -1695,15 +1715,16 @@ def test_admission_timeout_does_not_leak_locks(tmp_path: Path):
         if holder.is_alive():
             holder.terminate()
         holder.join(timeout=3)
-        thread.join(timeout=5)
+        if thread.ident is not None:
+            thread.join(timeout=5)
 
 
-def test_admission_cancellation_does_not_leak_locks(tmp_path: Path):
+def test_admission_cancellation_does_not_leak_locks(tmp_path: Path, isolated_dirs):
     repo = tmp_path / "repo_admission_cancel"
     repo.mkdir()
     ctx = multiprocessing.get_context("spawn")
     ready, results = ctx.Event(), ctx.Queue()
-    holder = ctx.Process(target=_worker_os_lock_hold, args=(str(repo), "a", ready, results, 30.0))
+    holder = isolated_registry_process(ctx, target=_worker_os_lock_hold, args=(str(repo), "a", ready, results, 30.0))
     full_waiting, full_acquired, release_full = threading.Event(), threading.Event(), threading.Event()
 
     def wait_for_full():
@@ -1746,17 +1767,17 @@ def test_admission_cancellation_does_not_leak_locks(tmp_path: Path):
     release_full_analysis(lease)
 
 
-def test_cross_process_waiting_full_analysis_precedes_later_live_mutation(tmp_path: Path):
+def test_cross_process_waiting_full_analysis_precedes_later_live_mutation(tmp_path: Path, isolated_dirs):
     repo = tmp_path / "repo_admission_cross_process"
     repo.mkdir()
     ctx = multiprocessing.get_context("spawn")
     ready, holder_results = ctx.Event(), ctx.Queue()
-    holder = ctx.Process(target=_worker_os_lock_hold, args=(str(repo), "a", ready, holder_results, 30.0))
+    holder = isolated_registry_process(ctx, target=_worker_os_lock_hold, args=(str(repo), "a", ready, holder_results, 30.0))
     full_waiting, full_acquired, release_full = ctx.Event(), ctx.Event(), ctx.Event()
     mutation_waiting, mutation_acquired, release_mutation = ctx.Event(), ctx.Event(), ctx.Event()
     results = ctx.Queue()
-    full = ctx.Process(target=_worker_acquire_writer_kind, args=(str(repo), "full", "full_analysis", full_waiting, full_acquired, release_full, results))
-    mutation = ctx.Process(target=_worker_acquire_writer_kind, args=(str(repo), "mutation_b", "live_mutation", mutation_waiting, mutation_acquired, release_mutation, results))
+    full = isolated_registry_process(ctx, target=_worker_acquire_writer_kind, args=(str(repo), "full", "full_analysis", full_waiting, full_acquired, release_full, results))
+    mutation = isolated_registry_process(ctx, target=_worker_acquire_writer_kind, args=(str(repo), "mutation_b", "live_mutation", mutation_waiting, mutation_acquired, release_mutation, results))
     holder.start()
     try:
         assert ready.wait(timeout=15)
@@ -1777,7 +1798,8 @@ def test_cross_process_waiting_full_analysis_precedes_later_live_mutation(tmp_pa
         release_full.set()
         release_mutation.set()
         for process in (holder, full, mutation):
-            if process.is_alive():
-                process.terminate()
-            process.join(timeout=5)
-            assert not process.is_alive()
+            if process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join(timeout=5)
+                assert not process.is_alive()

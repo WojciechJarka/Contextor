@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import pytest
+from tests.registry_process_isolation import isolated_python_command
 
 from contextor.mcp_backend_secret import (
     BackendSecretError,
@@ -223,7 +224,7 @@ def test_cross_process_first_create_is_serialized_and_stable(
             child_env["CONTEXTOR_TEST_START_PATH"] = str(start_path)
             helpers.append(
                 subprocess.Popen(
-                    [str(PYTHON_EXE), "-c", child_code],
+                    isolated_python_command([str(PYTHON_EXE), "-c", child_code]),
                     cwd=Path(__file__).resolve().parents[1],
                     env=child_env,
                     stdout=subprocess.PIPE,

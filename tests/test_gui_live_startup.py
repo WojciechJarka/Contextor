@@ -330,7 +330,7 @@ def test_initial_success(tmp_path, monkeypatch):
     assert len(root.scheduled) == 0
 
 
-def test_second_desktop_is_rejected_before_gui_cache_touch(tmp_path, monkeypatch):
+def test_second_desktop_is_rejected_before_gui_cache_touch(tmp_path, monkeypatch, isolate_live_child_registry):
     repo = tmp_path / "repo"
     repo.mkdir()
     PersistentIdentityRegistry(str(repo))

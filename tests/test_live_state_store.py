@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from tests.registry_process_isolation import isolated_registry_process
 
 from contextor.core.api.facade import ContextorFacade
 from contextor.core.analysis.state_manager import canonical_artifact_consumption_targets
@@ -2646,11 +2647,13 @@ def test_migration_does_not_enter_snapshot_write_while_full_analysis_lease_is_he
     snapshot_write_entered = context.Event()
     allow_snapshot_write = context.Event()
     results = context.Queue()
-    holder = context.Process(
+    holder = isolated_registry_process(
+        context,
         target=_migration_race_full_analysis_holder,
         args=(str(repo), str(cache_root), lease_held, release_lease, results),
     )
-    migrator = context.Process(
+    migrator = isolated_registry_process(
+        context,
         target=_migration_race_migrate_worker,
         args=(
             str(repo),

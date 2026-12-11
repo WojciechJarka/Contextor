@@ -20,6 +20,7 @@ from contextor.core.live_state.store import (
     save_snapshot,
 )
 from contextor.core.repository_identity import ensure_repository_identity
+from tests.registry_process_isolation import isolated_registry_process
 
 
 def _hold_snapshot_lock(lock_path, ready, release):
@@ -86,7 +87,8 @@ def test_raw_ipc_publish_origin_is_explicitly_unverified(
         metadata_before = read_metadata(durable_harness.cache)
         context = get_context("spawn")
         response_queue = context.Queue()
-        raw = context.Process(
+        raw = isolated_registry_process(
+            context,
             target=_raw_publish_without_writer_lease,
             args=(
                 str(durable_harness.repo), server.endpoint, response_queue,
@@ -139,7 +141,7 @@ def test_raw_ipc_publish_origin_is_explicitly_unverified(
 
 
 @pytest.fixture
-def durable_harness(tmp_path):
+def durable_harness(tmp_path, isolated_dirs):
     repo = tmp_path / "repo"
     repo.mkdir()
     identity = ensure_repository_identity(repo)[0]
@@ -473,7 +475,8 @@ def test_raw_ipc_publish_front_runs_lease_owner_same_committed_generation(
 
         context = get_context("spawn")
         response_queue = context.Queue()
-        raw = context.Process(
+        raw = isolated_registry_process(
+            context,
             target=_raw_publish_without_writer_lease,
             args=(str(durable_harness.repo), server.endpoint, response_queue),
         )
@@ -572,7 +575,8 @@ def test_raw_ipc_front_run_gets_validated_owner_already_installed_ack(
         )
         context = get_context("spawn")
         response_queue = context.Queue()
-        raw = context.Process(
+        raw = isolated_registry_process(
+            context,
             target=_raw_publish_without_writer_lease,
             args=(str(durable_harness.repo), server.endpoint, response_queue),
         )

@@ -4,6 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from tests.registry_process_isolation import isolated_registry_process
 
 from contextor import mcp_server
 from contextor.mcp import runtime as mcp_runtime
@@ -653,7 +654,8 @@ def test_l03_fresh_process_lkg_parse_diagnostic_and_recovery(tmp_path):
     # generation. It must not receive the parent engine or state.
     ctx = multiprocessing.get_context("spawn")
 
-    worker = ctx.Process(
+    worker = isolated_registry_process(
+        ctx,
         target=_l03_fresh_process_hydration_worker,
         args=(
             str(tmp_path),

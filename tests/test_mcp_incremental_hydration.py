@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from tests.registry_process_isolation import isolated_registry_process
 import threading
 import multiprocessing
 from contextlib import contextmanager
@@ -467,7 +468,8 @@ def test_full_analysis_os_lock_excludes_other_process_during_local_persistence(
     full_body = ctx.Event()
     release_full = ctx.Event()
     full_results = ctx.Queue()
-    full = ctx.Process(
+    full = isolated_registry_process(
+        ctx,
         target=_cross_process_full_writer_worker,
         args=(str(repo), ready, full_body, release_full, full_results),
     )
@@ -766,14 +768,16 @@ def test_two_mcp_processes_cannot_enter_local_candidate_concurrently(
     update_started = ctx.Event()
     results = ctx.Queue()
     cache_root = os.environ["CONTEXTOR_CACHE_DIR"]
-    first = ctx.Process(
+    first = isolated_registry_process(
+        ctx,
         target=_cross_process_local_candidate_worker,
         args=(
             str(repo), str(provider), cache_root, entered, release, ready,
             update_started, results, True,
         ),
     )
-    second = ctx.Process(
+    second = isolated_registry_process(
+        ctx,
         target=_cross_process_local_candidate_worker,
         args=(
             str(repo), str(extra), cache_root, entered, release, ready,
@@ -1730,7 +1734,8 @@ def test_cold_wait_for_full_analysis_releases_mcp_cache_lock(tmp_path, monkeypat
     context = multiprocessing.get_context("spawn")
     ready, entered, release = (context.Event() for _ in range(3))
     results = context.Queue()
-    holder = context.Process(
+    holder = isolated_registry_process(
+        context,
         target=_cross_process_full_writer_worker,
         args=(str(root), ready, entered, release, results),
     )

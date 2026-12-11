@@ -9,7 +9,7 @@ pytestmark = pytest.mark.live
 
 
 @pytest.fixture(autouse=True)
-def _isolate_h3a_runtime_storage(tmp_path, monkeypatch):
+def _isolate_h3a_runtime_storage(tmp_path, monkeypatch, isolate_live_child_registry):
     monkeypatch.setenv("CONTEXTOR_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("CONTEXTOR_STATE_DIR", str(tmp_path / "state"))
 

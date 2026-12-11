@@ -10,7 +10,7 @@ from contextor.core.live_state import CanonicalLiveServer, LiveStateClient
 from contextor.core.live_state.ipc import CanonicalMutationCoordinator
 from contextor.core.live_state.runtime import _repository_mutation_guard
 from contextor.core.live_state.store import SnapshotRevisionConflict
-from tests.registry_process_isolation import isolated_python_command
+from tests.registry_process_isolation import isolated_python_command, isolated_registry_process
 
 
 pytestmark = pytest.mark.live
@@ -1057,7 +1057,8 @@ def test_direct_live_update_fails_fast_behind_cross_process_writer(tmp_path):
     acquired = context.Event()
     release = context.Event()
     outcome = context.Queue()
-    holder = context.Process(
+    holder = isolated_registry_process(
+        context,
         target=_hold_full_analysis_lease_process,
         args=(str(repo), acquired, release, outcome),
     )
